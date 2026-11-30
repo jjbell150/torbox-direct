@@ -1,7 +1,7 @@
 import {createHmac,timingSafeEqual} from 'node:crypto';
 import {parseRequest,Catalog} from './catalog.mjs';
 import {MetadataSeed} from './seed.mjs';
-import {selectFile,TorBoxError} from './torbox.mjs';
+import {selectFile,TorBoxError,isPlayableOwned} from './torbox.mjs';
 import {parsedStream,filterAndSort,compactCard,recommendStream,continuityProfile,continuityFamily,parseRelease} from './format.mjs';
 import {HashDiscovery,normalizeTitle} from './discovery.mjs';
 import {BoundedCache,memoizeParser} from './cache.mjs';
@@ -26,7 +26,8 @@ function bindResult(result,publicBase,userData,history){
 }
 
 // Cached availability changes slowly, and playback rechecks TorBox before every redirect.
-const RESULT_TTL_MS=10*60000;
+const RESULT_TTL_MS=45000;
+const PARTIAL_TTL_MS=5000;
 const sharedParseRelease=memoizeParser(parseRelease,{maxEntries:40000,maxWeight:48*1024*1024});
 const sharedParseCandidate=memoizeParser(parseTorrentTitle,{maxEntries:40000,maxWeight:32*1024*1024});
 
@@ -69,7 +70,7 @@ export class DirectEngine {
     if(this.inflight.has(key))return bind(await this.inflight.get(key));
     const pending=this._search(request,publicBase).then(value=>{
       const weight=value.streams.reduce((sum,stream)=>sum+1024+2*((stream.url||'').length+(stream.name||'').length+(stream.description||'').length+(stream.behaviorHints.filename||'').length),512);
-      this.cache.set(key,value,{ttl:value.streams.length?RESULT_TTL_MS:5000,weight});
+      this.cache.set(key,value,{ttl:value.metrics.partial?PARTIAL_TTL_MS:value.streams.length?RESULT_TTL_MS:5000,weight});
       return value;
     }).finally(()=>this.inflight.delete(key));
     this.inflight.set(key,pending);return bind(await pending);
@@ -79,20 +80,22 @@ export class DirectEngine {
     const metadataPending=this.catalog.metadata(request);
     const seedPending=metadataPending.then(meta=>this.seed.candidates(request,meta));
     const discoveryPending=metadataPending.then(meta=>this.discovery.candidates(request,meta));
-    const [metadata,seed,library,discovery]=await Promise.allSettled([metadataPending,seedPending,this.refreshLibrary(),discoveryPending]);
+    const libraryPending=this.refreshLibrary();
+    const [metadata,seed,library,discovery]=await Promise.allSettled([metadataPending,seedPending,libraryPending,discoveryPending]);
     if(metadata.status==='rejected')throw metadata.reason;
     const meta=metadata.value;
     request.anime||=meta.anime;
     const catalogMs=performance.now()-start;
     let then=performance.now();
     let rows=this.index.search(request.key,meta.title,-1,{titleFallback:this.libraryIndex===this.index});
-    if(this.libraryIndex!==this.index)rows=[...new Map([...this.libraryIndex.search(request.key,meta.title,-1),...rows].map(row=>[row.hash,row])).values()];
+    if(this.libraryIndex!==this.index)rows=[...new Map([...this.libraryIndex.search(request.key,meta.title,-1).filter(row=>this.ownedHashes?.has(row.hash)),...rows].map(row=>[row.hash,row])).values()];
+    else rows=rows.filter(row=>row.source!=='torbox-library'||this.ownedHashes?.has(row.hash)||row.mediaMatched!==undefined);
     const candidates=new Map(rows.map(row=>[row.hash,row]));
     const titleWords=normalizeTitle(meta.title).split(' ');
     for(const item of this.libraryFiles||[]){
       if(!titleWords.every(word=>item.words.has(word)))continue;
       const prior=candidates.get(item.hash);
-      candidates.set(item.hash,{...prior,hash:item.hash,title:item.title,size:item.size,source:'torbox-library-files',mediaMatched:prior?.mediaMatched||false});
+      if(!prior?.mediaMatched)candidates.set(item.hash,{...prior,hash:item.hash,title:item.title,size:item.size,source:'torbox-library-files',mediaMatched:false});
     }
     rows=[...candidates.values()].filter(row=>{
       if(request.season===undefined||this.ownedHashes?.has(row.hash))return true;
@@ -103,7 +106,14 @@ export class DirectEngine {
     });
     if(!rows.length&&seed.status==='rejected'&&discovery.status==='rejected')throw seed.reason;
     const source=seed.status==='fulfilled'?seed.value.source:'existing-index';const indexMs=performance.now()-then;
-    then=performance.now();const cached=await this.torbox.checkCached(rows.map(x=>x.hash));const torboxMs=performance.now()-then;
+    then=performance.now();
+    const owned=new Map(rows.filter(row=>this.ownedItems?.has(row.hash)).map(row=>[row.hash,this.ownedItems.get(row.hash)]));
+    let cached=new Map(),cacheFailed=false;
+    const unchecked=rows.filter(row=>!owned.has(row.hash)).map(row=>row.hash);
+    if(unchecked.length){try{cached=await this.torbox.checkCached(unchecked);}catch(error){if(!owned.size||error.status===401||['BAD_TOKEN','AUTH_ERROR','NO_AUTH'].includes(error.code))throw error;cacheFailed=true;}}
+    const partial=cacheFailed||cached.complete===false||[seed,library,discovery].some(result=>result.status==='rejected'||result.value?.complete===false);
+    for(const [hash,item] of owned)cached.set(hash,item);
+    const torboxMs=performance.now()-then;
     const matched=[];
     const previousSeasons=Object.entries(meta.seasonEpisodes||{}).filter(([season])=>Number(season)<request.season);
     const absoluteEpisode=request.anime&&(request.season===1||previousSeasons.length===request.season-1)?previousSeasons.reduce((sum,[,count])=>sum+count,request.episode):undefined;
@@ -111,13 +121,13 @@ export class DirectEngine {
       const item=cached.get(release.hash);if(!item)continue;
       const file=selectFile(item.files,{...request,title:meta.title,folderName:release.title,absoluteEpisode,airDate:meta.episodeAirDates?.[request.season+':'+request.episode],parse:this.parseTitle});if(!file)continue;
       const stream=parsedStream(release,item,file,request,this.parseTitle);
-      stream.library=this.ownedHashes?.has(release.hash)||false;
+      stream.library=owned.has(release.hash);
       matched.push(stream);
     }
     const ranked=filterAndSort(matched,this.userData,meta,request);
     // Deduplicate the actual selected file, preserving distinct remuxes/editions.
     const seen=new Set();
-    const unique=ranked.filter(s=>{const key=`${s.filename}:${s.size}`;if(seen.has(key))return false;seen.add(key);return true;});
+    const unique=ranked.filter(s=>{const key=`${s._release.hash}:${s._file.id}`;if(seen.has(key))return false;seen.add(key);return true;});
     const series=request.type==='series'&&Number.isInteger(request.season)&&Number.isInteger(request.episode)?
       {id:meta.imdb||request.id,season:request.season,episode:request.episode,previousSeasonLast:meta.seasonEpisodes?.[request.season-1]}:null;
     const choices=unique.map(s=>{const p=s.parsedFile;return {hash:s._release.hash,estimatedMbps:s.estimatedMbps,overBudget:s.overBudget,audioRank:s.audioRank,library:s.library,
@@ -133,19 +143,23 @@ export class DirectEngine {
       const token=this.sign({h:s._release.hash,f:s._file.id,n:s._file.short_name||s._file.name,s:s._file.size,exp:Date.now()+24*3600000,...(series?{continuity:{id:series.id,season:series.season,episode:series.episode,profile}}:{})});
       return {...rendered,url:publicBase+'/play/'+token,behaviorHints:{filename:s.filename,videoSize:s.size,folderSize:s.folderSize,service:'torbox',cached:true,notWebReady:!/^.*\.mp4$/i.test(s.filename)||/hevc|h\.?265|av1/i.test(s.parsedFile.encode||'')||s.parsedFile.visualTags.some(t=>/DV|HDR/.test(t)),...(bingeGroup?{bingeGroup}:{})}};
     });
-    const value={streams,choices,series,metrics:{totalMs:Math.round(performance.now()-start),catalogMs:Math.round(catalogMs),indexMs:Math.round(indexMs),torboxMs:Math.round(torboxMs),cache:source,hashIndex:discovery.status==='fulfilled'?discovery.value.source:'unavailable',candidates:rows.length,cached:cached.size,matched:matched.length,returned:streams.length}};
+    const value={streams,choices,series,metrics:{totalMs:Math.round(performance.now()-start),catalogMs:Math.round(catalogMs),indexMs:Math.round(indexMs),torboxMs:Math.round(torboxMs),cache:source,hashIndex:discovery.status==='fulfilled'?discovery.value.source:'unavailable',partial,candidates:rows.length,cached:cached.size,matched:matched.length,returned:streams.length}};
     return value;
   }
   async refreshLibrary() {
     if(this.libraryAt&&Date.now()-this.libraryAt<60000)return;
     if(this.libraryPending)return this.libraryPending;
     this.libraryPending=this.torbox.listOwned().then(items=>{
-      this.ownedHashes=new Set(items.map(x=>x.hash?.toLowerCase()).filter(Boolean));
+      items=items.filter(isPlayableOwned);
+      this.ownedItems=new Map(items.filter(x=>/^[a-f0-9]{40}$/i.test(x.hash||'')).map(x=>[x.hash.toLowerCase(),x]));
+      this.ownedHashes=new Set(this.ownedItems.keys());
       this.libraryFiles=items.flatMap(item=>(item.files||[]).filter(file=>/\.(mkv|mp4|m4v|avi|webm|mov|m2ts|ts)$/i.test(file.name||'')&&!/(?:^|[ /\\._-])(sample|trailer|featurette)(?:[ /\\._-]|$)/i.test(file.name)).map(file=>{
         const title=(file.short_name||file.name).split(/[\\/]/).pop();
         return {hash:String(item.hash||'').toLowerCase(),title,size:item.size,words:new Set(normalizeTitle(title).split(' '))};
       })).filter(item=>/^[a-f0-9]{40}$/i.test(item.hash||''));
-      this.libraryIndex.import(items.filter(x=>x.hash&&x.name).map(x=>({hash:x.hash,title:x.name,size:x.size})),'torbox-library');
+      const libraryRows=items.filter(x=>x.hash&&x.name).map(x=>({hash:x.hash,title:x.name,size:x.size}));
+      if(this.libraryIndex!==this.index)this.libraryIndex.replaceSource(libraryRows,'torbox-library');
+      else this.libraryIndex.import(libraryRows,'torbox-library');
       this.libraryAt=Date.now();
     }).finally(()=>this.libraryPending=null);
     return this.libraryPending;
