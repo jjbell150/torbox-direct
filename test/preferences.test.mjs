@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {parseRelease,parsedStream,filterAndSort,estimatedMbps} from '../src/format.mjs';
+import {parseRelease,parsedStream,filterAndSort,estimatedMbps,compatibilityRank,recommendStream} from '../src/format.mjs';
 import {configurationCipher,validateConfiguration} from '../src/configuration.mjs';
 import {randomBytes} from 'node:crypto';
 import {readFileSync} from 'node:fs';
@@ -65,4 +65,20 @@ test('resolution stays descending across audio tiers, bandwidth and IMAX prefere
  assert.deepEqual(ordered.map(s=>s.parsedFile.resolution),['2160p','2160p','1080p','1080p','720p','480p']);
  assert.deepEqual(ordered.map(s=>s.audioRank),[0,2,0,2,0,0]);
  assert.equal(filterAndSort(rows,{...prefs,hardBandwidthCap:true},meta,req).some(s=>s.overBudget),false);
+});
+
+test('device profile ranks suitable encodings without hiding alternatives',()=>{
+ const make=(filename,encode,resolution,visualTags=[],audioTags=[])=>({filename,estimatedMbps:8,audioRank:0,parsedFile:{encode,resolution,visualTags,audioTags,languages:['English'],quality:'WEB-DL'}});
+ const dv=make('film.mkv','HEVC','2160p',['DV']),hdr=make('film.mkv','HEVC','2160p',['HDR10']),sdr=make('film.mkv','HEVC','2160p'),avc=make('film.mp4','AVC','1080p'),mkv=make('film.mkv','AVC','1080p');
+ const rows=[dv,hdr,sdr,avc,mkv];
+ assert.equal(compatibilityRank(dv,'hdr10'),2);assert.equal(compatibilityRank(hdr,'hdr10'),0);
+ assert.equal(recommendStream([dv,hdr],{...prefs,deviceProfile:'hdr10'}),hdr);
+ assert.equal(recommendStream(rows,{...prefs,deviceProfile:'sdr'}),sdr);
+ assert.equal(recommendStream([dv,mkv,avc],{...prefs,deviceProfile:'web'}),avc);
+ assert.equal(recommendStream([dv,avc],{...prefs,deviceProfile:'legacy'}),avc);
+ assert.equal(rows.length,5);
+ const key='fixture-only-key-123456789',cipher=configurationCipher(randomBytes(32).toString('base64url'));
+ assert.equal(cipher.open(cipher.seal({apiKey:key,deviceProfile:'hdr10'})).deviceProfile,'hdr10');
+ assert.equal(cipher.open(cipher.seal({apiKey:key})).deviceProfile,undefined);
+ assert.throws(()=>validateConfiguration({apiKey:key,deviceProfile:'invented'}),{code:'INVALID_PREFERENCES'});
 });
