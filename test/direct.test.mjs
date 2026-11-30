@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {TorBox,selectFile} from '../src/torbox.mjs';
+import {TorBox,selectFile,viewerIp,requestViewerIp} from '../src/torbox.mjs';
 import {ReleaseIndex} from '../src/index.mjs';
 import {DirectEngine} from '../src/engine.mjs';
 import {parseRequest} from '../src/catalog.mjs';
@@ -137,4 +137,69 @@ test('severe compression can outweigh nominal 4K, and continuity cannot override
  assert.equal(continuityMatch(continuityProfile(similar),continuityProfile(make('1080p',5,'C',false,0,'different'))),1);
  assert.notEqual(continuityFamily(continuityProfile(normal)),continuityFamily(continuityProfile(similar)));
  assert.equal(continuityFamily(continuityProfile(make('1080p',5,''))),'');
+});
+
+const playFile={id:0,name:'Example.S01E01.mkv',short_name:'Example.S01E01.mkv',size:123456};
+const playHash='e'.repeat(40);
+const success=data=>json({success:true,data});
+function playbackFixture({link='https://store.tb-cdn.io/video.mkv',owned,resolveItem,onLink}={}){
+ const calls=[];
+ const item={id:19,hash:playHash,files:[playFile],download_finished:true,download_present:true};
+ const api=new TorBox({apiKey:'fixture-play-key',fetchImpl:async(url,options)=>{
+  const u=new URL(url);calls.push(u);
+  if(u.pathname.endsWith('checkcached'))return success({[playHash]:{hash:playHash,files:[playFile]}});
+  if(u.pathname.endsWith('mylist'))return success(u.searchParams.has('id')?(resolveItem?.(u)||item):(owned?.(u)||[item]));
+  if(u.pathname.endsWith('createtorrent')){assert.equal(options.body.get('add_only_if_cached'),'true');return success({torrent_id:item.id});}
+  if(u.pathname.endsWith('requestdl'))return onLink?.(u)||success(link);
+  throw Error('unexpected route');
+ }});
+ return {api,calls,item};
+}
+test('playback validates every official CDN and rejects lookalikes, insecure links and credentials',async()=>{
+ for(const tld of ['app','cx','io','pw','sh','st','to','earth']){
+  const link='https://store.tb-cdn.'+tld+'/video.mkv';
+  const {api}=playbackFixture({link});assert.equal((await api.playback(playHash,playFile)).url,link);
+ }
+ for(const link of ['https://tb-cdn.io.evil.example/video','https://evil-tb-cdn.io/video','http://store.tb-cdn.io/video','https://user:pass@store.tb-cdn.io/video','https://store.tb-cdn.io:8443/video','not-a-url']){
+  const {api}=playbackFixture({link});await assert.rejects(api.playback(playHash,playFile),{code:'BAD_PLAYBACK_LINK'});
+ }
+});
+test('viewer IP validation, link deduplication and IP-specific cache isolation',async()=>{
+ assert.equal(viewerIp('::ffff:8.8.8.8'),'8.8.8.8');
+ for(const bad of ['127.0.0.1','10.0.0.1','172.16.0.1','192.168.1.1','::1','8.8.8.8,1.1.1.1','garbage'])assert.equal(viewerIp(bad),undefined);
+ const {api,calls}=playbackFixture();
+ await Promise.all(Array.from({length:10},()=>api.playback(playHash,playFile,{clientIp:'8.8.8.8'})));
+ await api.playback(playHash,playFile,{clientIp:'8.8.8.8'});
+ await api.playback(playHash,playFile,{clientIp:'1.1.1.1'});
+ const links=calls.filter(u=>u.pathname.endsWith('requestdl'));
+ assert.equal(links.length,2);assert.deepEqual(links.map(u=>u.searchParams.get('user_ip')),['8.8.8.8','1.1.1.1']);
+ assert.equal(links[0].searchParams.get('file_id'),'0');assert.equal(links[0].searchParams.get('zip_link'),'false');
+});
+test('stale item recovery refreshes the owned library and retries exactly once',async()=>{
+ let attempts=0;
+ const {api,calls}=playbackFixture({owned:u=>[{id:u.searchParams.get('bypass_cache')==='true'?19:18,hash:playHash,files:[playFile]}],onLink:u=>{attempts++;return u.searchParams.get('torrent_id')==='18'?json({success:false,error:'ITEM_NOT_FOUND'},404):success('https://store.tb-cdn.io/video.mkv');}});
+ assert.equal((await api.playback(playHash,playFile)).torrentId,19);assert.equal(attempts,2);
+ assert.ok(calls.some(u=>u.pathname.endsWith('mylist')&&u.searchParams.get('bypass_cache')==='true'));
+});
+test('readiness polling and conservative path matching never guess an ambiguous file',async()=>{
+ const {api,calls}=playbackFixture({owned:()=>[{id:19,hash:playHash,download_finished:false,files:[]}],resolveItem:()=>({id:19,hash:playHash,download_finished:true,download_present:true,files:[{...playFile,id:8,name:'Folder/Example.S01E01.mkv',short_name:undefined}]})});
+ assert.equal((await api.playback(playHash,playFile)).fileId,8);
+ assert.ok(calls.some(u=>u.searchParams.has('id')));
+ const duplicates=[{...playFile,id:8,name:'One/Example.S01E01.mkv',short_name:undefined},{...playFile,id:9,name:'Two/Example.S01E01.mkv',short_name:undefined}];
+ const ambiguous={id:19,hash:playHash,files:duplicates};
+ const second=playbackFixture({owned:()=>[ambiguous],resolveItem:()=>ambiguous});
+ await assert.rejects(second.api.playback(playHash,playFile),{code:'FILE_NOT_FOUND'});
+ const n=second.calls.length;await assert.rejects(second.api.playback(playHash,playFile),{code:'FILE_NOT_FOUND'});assert.equal(second.calls.length,n);
+ assert.ok(!second.calls.some(u=>u.pathname.endsWith('requestdl')));
+});
+test('API rate limits and auth failures survive response conversion',async()=>{
+ const api=new TorBox({apiKey:'fixture',fetchImpl:async()=>new Response('rate limited',{status:429})});
+ await assert.rejects(api.account(),{code:'RATE_LIMIT_EXCEEDED',status:429});
+ const denied=new TorBox({apiKey:'fixture',fetchImpl:async()=>json({success:false,error:'BAD_TOKEN'},403)});
+ await assert.rejects(denied.account(),{code:'BAD_TOKEN',status:401});
+});
+test('library pagination rejects repeated pages instead of looping forever',async()=>{
+ const page=Array.from({length:1000},(_,id)=>({id,hash:playHash}));
+ let requests=0;const api=new TorBox({apiKey:'fixture',fetchImpl:async()=>{requests++;return success(page);}});
+ await assert.rejects(api.listOwned(),{code:'TORBOX_INVALID_LIST'});assert.equal(requests,2);
 });
