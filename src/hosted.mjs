@@ -161,7 +161,8 @@ export function createHostedHandler({secret=process.env.TORBOX_DIRECT_SECRET,pub
         // Prove the key works before handing out a link. The key is not logged or kept.
         try{await new TorBox({apiKey:config.apiKey,fetchImpl}).account();}
         catch(error){
-          if(error.code==='TORBOX_UNREACHABLE'||error.code==='TORBOX_INVALID_RESPONSE')throw new ConfigurationError('TORBOX_UNAVAILABLE','TorBox is not answering right now. Try again shortly.',503);
+          if(error.status===429)throw new ConfigurationError('TORBOX_RATE_LIMITED','TorBox is rate limiting requests. Try again shortly.',429);
+          if(error.status>=500||error.code==='TORBOX_UNREACHABLE'||error.code==='TORBOX_INVALID_RESPONSE')throw new ConfigurationError('TORBOX_UNAVAILABLE','TorBox is not answering right now. Try again shortly.',503);
           throw new ConfigurationError('TORBOX_REJECTED_KEY','TorBox did not accept this API key. Check it and try again.');
         }
         console.log(JSON.stringify({event:'configured'}));
