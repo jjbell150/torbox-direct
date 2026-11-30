@@ -172,6 +172,26 @@ export function continuityMatch(a,b) {
 }
 
 // The scoring model uses release metadata, not measured picture/audio quality.
+// Compatibility is a recommendation preference, not a hardware detection claim.
+export function compatibilityRank(stream,profile='auto'){
+  if(profile==='auto'||profile==='modern')return 0;
+  const p=stream.parsedFile||{},v=p.visualTags||[],a=p.audioTags||[];
+  const px=Number(String(p.resolution||'').match(/^(\d+)p$/)?.[1])||0;
+  const encode=String(p.encode||'').toLowerCase();
+  const dv=v.some(t=>['DV','HDR+DV','DV only'].includes(t));
+  const hdr=dv||v.some(t=>/^(HDR|HLG)/.test(t));
+  const av1=/av1/.test(encode),hevc=/hevc|h\.?265|x265/.test(encode);
+  const knownCodec=/avc|h\.?264|x264/.test(encode)||av1||hevc;
+  if(profile==='hdr10')return dv?(v.some(t=>/^HDR(?:10)?(?:\+)?$/.test(t)||t==='HDR+DV')?1:2):av1?1:0;
+  if(profile==='sdr')return hdr?2:0;
+  if(profile==='legacy'||profile==='web'){
+    if(px>1080||hdr||av1||hevc)return 2;
+    if(profile==='web'&&stream.filename&&!/\.mp4$/i.test(stream.filename))return 2;
+    if(!knownCodec||!px)return 1;
+    if(a.some(t=>/truehd|dts/i.test(t)))return 1;
+  }
+  return 0;
+}
 export function recommendStream(streams,userData={},previous=null) {
   if(!streams.length)return null;
   const speed=Number(userData.bandwidthMbps),budget=speed>0?speed*.6:Infinity;
@@ -195,10 +215,12 @@ export function recommendStream(streams,userData={},previous=null) {
     return pixels+(quality[p.quality]||0)*1.3+visual+sound+adequacy*4-((1-adequacy)**2)*5
       +(efficiency>1?.4:0)-pressure*2+(continuity===2?3:continuity===1?2:0)+(s.library?.15:0);
   };
-  const allOver=streams.every(s=>bandwidth(s)===2);
+  const device=s=>compatibilityRank(s,userData.deviceProfile);
+  const bestDevice=Math.min(...streams.map(device));
+  const allOver=streams.filter(s=>device(s)===bestDevice).every(s=>bandwidth(s)===2);
   // Never trade a feasible connection or better audio evidence for continuity.
   // If all streams exceed budget, pick the least demanding in the best audio tier.
-  const compare=(a,b)=>bandwidth(a)-bandwidth(b)||language(a)-language(b)||
+  const compare=(a,b)=>device(a)-device(b)||bandwidth(a)-bandwidth(b)||language(a)-language(b)||
     (allOver?(rate(a)??Infinity)-(rate(b)??Infinity):0)||score(b)-score(a)||resolution(b)-resolution(a);
   return streams.reduce((best,s)=>compare(s,best)<0?s:best);
 }
