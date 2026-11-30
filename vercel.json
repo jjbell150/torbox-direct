@@ -16,7 +16,7 @@
       "destination": "/api/addon?__route=$1"
     }
   ],
-  "buildCommand": "npm test && npm run prepare:hosted",
+  "buildCommand": "env -u PUBLIC_BASE_URL -u TORBOX_DIRECT_SECRET npm test && npm run prepare:hosted",
   "outputDirectory": "public",
   "installCommand": "npm ci --omit=dev --ignore-scripts"
 }
