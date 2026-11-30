@@ -49,8 +49,10 @@ export function addonServer(engine,{accessToken,baseUrl,fallbackManifest}) {
         return json(200,{streams:result.streams});
       }
       if(path.startsWith('/play/')) {
+        if(req.method==='HEAD'){const target=engine.probePlayback(path.slice(6),{clientIp:requestViewerIp(req)});res.writeHead(target?307:204,target?{Location:target.url}:{});res.end();return;}
+        if(req.method!=='GET'){res.writeHead(405,{Allow:'GET, HEAD'});res.end();return;}
         const target=await engine.playback(path.slice(6),{clientIp:requestViewerIp(req)});
-        console.log(JSON.stringify({event:'playback',torrentId:target.torrentId,fileId:target.fileId}));
+        console.log(JSON.stringify({event:'playback',failover:target.failover===true}));
         res.writeHead(307,{Location:target.url});res.end();return;
       }
       json(404,{error:'NOT_FOUND'});
