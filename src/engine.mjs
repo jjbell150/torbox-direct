@@ -81,6 +81,17 @@ export class DirectEngine {
     const seedPending=metadataPending.then(meta=>this.seed.candidates(request,meta));
     const discoveryPending=metadataPending.then(meta=>this.discovery.candidates(request,meta));
     const libraryPending=this.refreshLibrary();
+    // Start availability checks for existing exact-index candidates while the
+    // public sources are still refreshing. No extra calls for finished library
+    // items, and no loss of coverage when the slower sources complete.
+    const preflight=Promise.allSettled([metadataPending,libraryPending]).then(async ([metadata])=>{
+      if(metadata.status!=='fulfilled')return {hashes:new Set(),items:new Map()};
+      const known=this.index.search(request.key,metadata.value.title,-1,{titleFallback:false});
+      const hashes=new Set(known.filter(row=>!this.ownedItems?.has(row.hash)&&this.candidateMatches(row,request)).map(row=>row.hash));
+      if(!hashes.size)return {hashes,items:new Map()};
+      try{return {hashes,items:await this.torbox.checkCached([...hashes])};}
+      catch(error){return {hashes,items:new Map(),error};}
+    });
     const [metadata,seed,library,discovery]=await Promise.allSettled([metadataPending,seedPending,libraryPending,discoveryPending]);
     if(metadata.status==='rejected')throw metadata.reason;
     const meta=metadata.value;
@@ -97,21 +108,27 @@ export class DirectEngine {
       const prior=candidates.get(item.hash);
       if(!prior?.mediaMatched)candidates.set(item.hash,{...prior,hash:item.hash,title:item.title,size:item.size,source:'torbox-library-files',mediaMatched:false});
     }
-    rows=[...candidates.values()].filter(row=>{
-      if(request.season===undefined||this.ownedHashes?.has(row.hash))return true;
-      const parsed=this.parseCandidate(row.title);
-      if(parsed.seasons?.length&&!parsed.seasons.includes(request.season))return false;
-      if(parsed.seasons?.length&&parsed.episodes?.length&&!parsed.episodes.includes(request.episode))return false;
-      return true;
-    });
+    rows=[...candidates.values()].filter(row=>this.candidateMatches(row,request));
     if(!rows.length&&seed.status==='rejected'&&discovery.status==='rejected')throw seed.reason;
     const source=seed.status==='fulfilled'?seed.value.source:'existing-index';const indexMs=performance.now()-then;
     then=performance.now();
     const owned=new Map(rows.filter(row=>this.ownedItems?.has(row.hash)).map(row=>[row.hash,this.ownedItems.get(row.hash)]));
-    let cached=new Map(),cacheFailed=false;
-    const unchecked=rows.filter(row=>!owned.has(row.hash)).map(row=>row.hash);
-    if(unchecked.length){try{cached=await this.torbox.checkCached(unchecked);}catch(error){if(!owned.size||error.status===401||['BAD_TOKEN','AUTH_ERROR','NO_AUTH'].includes(error.code))throw error;cacheFailed=true;}}
-    const partial=cacheFailed||cached.complete===false||[seed,library,discovery].some(result=>result.status==='rejected'||result.value?.complete===false);
+    const initial=await preflight;
+    const authFailed=error=>error?.status===401||['BAD_TOKEN','AUTH_ERROR','NO_AUTH'].includes(error?.code);
+    if(authFailed(initial.error))throw initial.error;
+    let cached=initial.items,cacheFailed=Boolean(initial.error)||cached.complete===false;
+    let cacheError=initial.error;
+    const unchecked=rows.filter(row=>!owned.has(row.hash)&&!initial.hashes.has(row.hash)).map(row=>row.hash);
+    if(unchecked.length){
+      try{
+        const extra=await this.torbox.checkCached(unchecked);
+        cacheFailed||=extra.complete===false;
+        for(const [hash,item] of extra)cached.set(hash,item);
+        if(extra.complete!==false)cacheError=null;
+      }catch(error){if(authFailed(error))throw error;cacheFailed=true;cacheError=error;}
+    }
+    if(cacheError&&!owned.size&&!cached.size)throw cacheError;
+    const partial=cacheFailed||[seed,library,discovery].some(result=>result.status==='rejected'||result.value?.complete===false);
     for(const [hash,item] of owned)cached.set(hash,item);
     const torboxMs=performance.now()-then;
     const matched=[];
@@ -145,6 +162,13 @@ export class DirectEngine {
     });
     const value={streams,choices,series,metrics:{totalMs:Math.round(performance.now()-start),catalogMs:Math.round(catalogMs),indexMs:Math.round(indexMs),torboxMs:Math.round(torboxMs),cache:source,hashIndex:discovery.status==='fulfilled'?discovery.value.source:'unavailable',partial,candidates:rows.length,cached:cached.size,matched:matched.length,returned:streams.length}};
     return value;
+  }
+  candidateMatches(row,request){
+    if(request.season===undefined||this.ownedHashes?.has(row.hash))return true;
+    const parsed=this.parseCandidate(row.title);
+    if(parsed.seasons?.length&&!parsed.seasons.includes(request.season))return false;
+    if(parsed.seasons?.length&&parsed.episodes?.length&&!parsed.episodes.includes(request.episode))return false;
+    return true;
   }
   async refreshLibrary() {
     if(this.libraryAt&&Date.now()-this.libraryAt<60000)return;
