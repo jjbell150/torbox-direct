@@ -94,8 +94,16 @@ test('AI upscaled and 3D releases obey the visual-tag exclusions',()=>{
 
 test('compact cards use plain resolution, friendly audio and size, technical details last',()=>{
  const s={size:64800000000,audioRank:0,overBudget:false,parsedFile:{resolution:'2160p',quality:'BluRay REMUX',visualTags:['IMAX','DV','HDR10','10bit'],audioTags:['TrueHD','Atmos'],audioChannels:['7.1'],languages:['English','Japanese','Original'],encode:'HEVC',releaseGroup:'FraMeSToR'}};
- assert.deepEqual(compactCard(s),{name:'4K · IMAX · Dolby Vision · HDR10',description:'English + Japanese · Atmos · 64.8 GB\nBluRay REMUX · HEVC · TrueHD 7.1 · 10-bit · FraMeSToR'});
+ assert.deepEqual(compactCard(s),{name:'4K · IMAX · Dolby Vision · HDR10',description:'English +1 · Atmos · 64.8 GB\nBluRay REMUX · HEVC · TrueHD 7.1 · 10-bit · FraMeSToR'});
  const fallback=compactCard({size:142290000,audioRank:2,overBudget:true,parsedFile:{resolution:'1080p',languages:['Unknown'],quality:'Unknown',encode:'Unknown'}});
  assert.deepEqual(fallback,{name:'1080p',description:'Audio language unconfirmed · 142 MB · May buffer'});
  assert.deepEqual(compactCard({size:850000000,parsedFile:{resolution:'720p',audioTags:['AAC'],audioChannels:['2.0'],languages:['English'],quality:'WEBRip',encode:'AVC'}}),{name:'720p',description:'English · Stereo · 850 MB\nWEBRip · AVC · AAC 2.0'});
+});
+
+test('compact language labels do not expand with multilingual packs',()=>{
+ const render=languages=>compactCard({size:582e6,parsedFile:{resolution:'1080p',languages}}).description;
+ assert.equal(render(['Danish','Finnish','English','Swedish','Norwegian','Original','Multi']),'English +4 · 582 MB');
+ assert.equal(render(['English','Spanish','Korean']),'English +2 · 582 MB');
+ assert.equal(render(['English','English','Original']),'English · 582 MB');
+ assert.equal(render(['French','Japanese']),'French +1 · 582 MB');
 });
