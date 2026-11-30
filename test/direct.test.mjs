@@ -5,7 +5,7 @@ import {TorBox,selectFile} from '../src/torbox.mjs';
 import {ReleaseIndex} from '../src/index.mjs';
 import {DirectEngine} from '../src/engine.mjs';
 import {parseRequest} from '../src/catalog.mjs';
-import {parsedStream,filterAndSort,formatter,compactCard,recommendStream} from '../src/format.mjs';
+import {parsedStream,filterAndSort,formatter,compactCard,recommendStream,continuityProfile,continuityFamily,continuityMatch} from '../src/format.mjs';
 const hash='a'.repeat(40);
 const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json'}});
 const prefs=JSON.parse(readFileSync(new URL('../deployment/preferences.json',import.meta.url),'utf8'));
@@ -124,4 +124,17 @@ test('recommendation balances bandwidth, language, resolution and source without
  assert.equal(recommendStream([huge,make('1080p',65,true)],prefs).estimatedMbps,65);
  assert.equal(recommendStream([],prefs),null);
  assert.equal(recommendStream([low],prefs),low);
+});
+
+test('severe compression can outweigh nominal 4K, and continuity cannot override safety',()=>{
+ const make=(res,rate,group,overBudget=false,audioRank=0,hash=group)=>({hash,estimatedMbps:rate,overBudget,audioRank,parsedFile:{resolution:res,quality:'WEB-DL',encode:'HEVC',releaseGroup:group,languages:audioRank===0?['English']:['Unknown']}});
+ const normal=make('1080p',5,'A'),thin=make('2160p',.6,'B'),similar=make('1080p',5,'C');
+ const prefs={bandwidthMbps:100};
+ assert.equal(recommendStream([thin,normal],prefs),normal);
+ assert.equal(recommendStream([normal,similar],prefs,continuityProfile(similar)),similar);
+ assert.equal(recommendStream([normal,make('1080p',90,'C',true)],prefs,continuityProfile(similar)),normal);
+ assert.equal(recommendStream([normal,make('1080p',5,'C',false,2)],prefs,continuityProfile(similar)),normal);
+ assert.equal(continuityMatch(continuityProfile(similar),continuityProfile(make('1080p',5,'C',false,0,'different'))),1);
+ assert.notEqual(continuityFamily(continuityProfile(normal)),continuityFamily(continuityProfile(similar)));
+ assert.equal(continuityFamily(continuityProfile(make('1080p',5,''))),'');
 });
