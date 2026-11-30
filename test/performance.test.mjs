@@ -14,6 +14,7 @@ const file={id:1,name:'Example.2026.2160p.BluRay.REMUX.DV.mkv',size:61000000000}
 test('overlapping hash checks coalesce, negatives expire quickly, playback always rechecks',async()=>{
   const calls=[];let release;const barrier=new Promise(r=>release=r);let cached=true,now=0;
   const tb=new TorBox({apiKey:'fixture',fetchImpl:async(url,options)=>{
+    if(new URL(url).pathname.endsWith('mylist'))return new Response(JSON.stringify({success:true,data:[]}));
     assert.ok(new URL(url).pathname.endsWith('checkcached'),'no account mutations');
     const hashes=JSON.parse(options.body).hashes;calls.push(hashes);await barrier;
     return new Response(JSON.stringify({success:true,data:Object.fromEntries(hashes.filter(h=>cached&&h===hash(1)).map(h=>[h,{hash:h,files:[file]}]))}));
