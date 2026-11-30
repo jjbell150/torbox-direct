@@ -1,4 +1,5 @@
 import {createServer} from 'node:http';
+import {requestViewerIp} from './torbox.mjs';
 
 export function addonServer(engine,{accessToken,baseUrl,fallbackManifest}) {
   const prefix='/'+accessToken;
@@ -48,7 +49,7 @@ export function addonServer(engine,{accessToken,baseUrl,fallbackManifest}) {
         return json(200,{streams:result.streams});
       }
       if(path.startsWith('/play/')) {
-        const target=await engine.playback(path.slice(6));
+        const target=await engine.playback(path.slice(6),{clientIp:requestViewerIp(req)});
         console.log(JSON.stringify({event:'playback',torrentId:target.torrentId,fileId:target.fileId}));
         res.writeHead(307,{Location:target.url});res.end();return;
       }
