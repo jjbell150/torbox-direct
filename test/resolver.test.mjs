@@ -92,3 +92,19 @@ test('owned files survive public cache failures and distinct same-name releases 
   now=5001;assert.equal(engine.cache.get('movie:tt123'),undefined);
  }finally{index.close();libraryIndex.close();}
 });
+
+test('availability checking overlaps a slow discovery refresh without omitting newly discovered candidates',{timeout:3000},async()=>{
+ const index=new ReleaseIndex(),libraryIndex=new ReleaseIndex(),a='1'.repeat(40),b='2'.repeat(40);
+ const file={id:0,name:'Example.2026.1080p.WEB-DL.mkv',size:3000000000};
+ const requestKey='movie:tt7654321';
+ index.import([{hash:a,title:file.name,media:[requestKey]}],'fixture');
+ let release;const gate=new Promise(resolve=>release=resolve);const checked=[];
+ const engine=new DirectEngine({index,libraryIndex,userData:prefs,signingKey:'fixture',sources:{
+  seed:{candidates:async()=>({source:'fixture'})},
+  discovery:{candidates:async()=>{await gate;index.import([{hash:b,title:file.name,media:[requestKey]}],'fixture');return {source:'fixture'};}}
+ },torbox:{listOwned:async()=>[],checkCached:async hashes=>{checked.push(...hashes);release();return new Map(hashes.map(hash=>[hash,{hash,files:[file]}]));}},fetchImpl:async()=>new Response(JSON.stringify({meta:{name:'Example',releaseInfo:'2026'}}))});
+ try{
+  const result=await engine.search('movie','tt7654321','https://fixture.invalid');
+  assert.deepEqual(checked,[a,b]);assert.equal(result.streams.length,2);
+ }finally{release();index.close();libraryIndex.close();}
+});
