@@ -79,6 +79,10 @@ test('hosted addon: blank page, per-account encrypted links, isolated libraries,
     assert.equal(streamsA.length,2,'account A sees the public release and its own library item');
     assert.equal(streamsB.length,1,'account B never sees account A\'s library');
     assert.ok(streamsA.every(s=>s.url.startsWith(baseA+'/play/')));
+    assert.match(streamsA[0].name,/Recommended/);
+    assert.equal(streamsA[0].behaviorHints.videoSize,fileA.size,'recommended feasible stream must be first');
+    assert.equal(streamsA.filter(s=>s.name.includes('Recommended')).length,1);
+    assert.match(streamsB[0].name,/Recommended/);
 
     const torboxAuth=new Set(calls.filter(c=>c.host==='api.torbox.app').map(c=>c.auth));
     assert.deepEqual([...torboxAuth].sort(),[`Bearer ${BAD_KEY}`,`Bearer ${KEY_A}`,`Bearer ${KEY_B}`].sort());
