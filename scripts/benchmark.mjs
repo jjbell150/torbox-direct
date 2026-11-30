@@ -28,3 +28,18 @@ try{
  console.log(JSON.stringify({fixture:'3000 candidate hashes, 80 cached two-episode packs, 15ms simulated upstream',results},null,2));
  if(results.some(x=>x.streams!==80)||results[1].torboxCalls||results[2].upstreamCalls)process.exitCode=1;
 }finally{index.close();libraryIndex.close();}
+
+ // Retention benchmark: no real account data and no network calls.
+ const retention=new ReleaseIndex();
+ try{
+   const count=20000,linksPerRelease=3;
+   const before=performance.now();
+   retention.import(Array.from({length:count},(_,i)=>({hash:(i+1).toString(16).padStart(40,'0'),title:'Synthetic.Release.'+i,media:Array.from({length:linksPerRelease},(_,j)=>'movie:tt'+(i*linksPerRelease+j+1))})),'independent-hash-indexes');
+   const imported=performance.now();
+   retention.prunePublic({maxReleases:12000,maxLinks:30000,maxMetadata:12000});
+   const after=performance.now();
+   const releases=retention.stats().releases;
+   const associations=retention.db.prepare('SELECT COUNT(*) AS n FROM media_releases').get().n;
+   console.log(JSON.stringify({fixture:'20000 synthetic releases, 60000 media associations',importMs:Math.round(imported-before),pruneMs:Math.round(after-imported),releases,associations,rssMiB:Math.round(process.memoryUsage().rss/1048576)},null,2));
+   if(releases!==12000||associations!==30000)process.exitCode=1;
+ }finally{retention.close();}
