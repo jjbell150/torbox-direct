@@ -22,15 +22,37 @@ export function requestViewerIp(req) {
 }
 const ready=item=>item?.download_finished!==false&&item?.download_present!==false;
 export const isPlayableOwned=item=>Boolean(item&&ready(item)&&Array.isArray(item.files)&&item.files.length);
+export function videoHash(file) {
+  const hash=String(file?.opensubtitles_hash||'').toLowerCase();
+  return /^[0-9a-f]{16}$/.test(hash)&&hash!=='0000000000000000'?hash:undefined;
+}
+// Public file lists contain immutable file metadata only, never account fields.
+function publicFileList(hash,item) {
+  const files=item.files.filter(f=>Number.isInteger(f?.id)&&Number.isSafeInteger(Number(f.size))&&Number(f.size)>0&&(typeof f.name==='string'||typeof f.short_name==='string')).map(f=>({
+    id:f.id,name:typeof f.name==='string'?f.name:f.short_name,
+    ...(typeof f.short_name==='string'?{short_name:f.short_name}:{}),size:Number(f.size),
+    ...(videoHash(f)?{opensubtitles_hash:videoHash(f)}:{})
+  }));
+  return {hash,size:Number(item.size)||0,files};
+}
 const normalizeName=value=>String(value||'').normalize('NFC').replace(/\\/g,'/').toLowerCase();
 function matchingFile(item,chosen) {
   const files=(item.files||[]).filter(f=>Number.isInteger(f.id)&&Number(f.size)===Number(chosen.size));
+  const hash=videoHash(chosen);
+  // IDs can differ between checkcached and mylist; only content/name evidence
+  // may resolve that ambiguity. A contradictory known hash is never accepted.
+  const eligible=files.filter(f=>!hash||!videoHash(f)||videoHash(f)===hash);
+  const sameHash=hash?eligible.filter(f=>videoHash(f)===hash):[];
+  const full=normalizeName(chosen.name);
+  if(full.includes('/')){
+    const exact=eligible.filter(f=>normalizeName(f.name)===full);
+    if(exact.length===1)return exact[0];
+    if(exact.length>1)return undefined;
+  }
+  if(sameHash.length===1)return sameHash[0];
   const names=[chosen.short_name,chosen.name].filter(Boolean).map(normalizeName);
-  const exact=files.filter(f=>[f.short_name,f.name].filter(Boolean).map(normalizeName).some(n=>names.includes(n)));
-  if(exact.length===1)return exact[0];
-  if(exact.length>1)return exact.find(f=>f.id===chosen.id);
   const basename=n=>n.split('/').pop();
-  const same=files.filter(f=>[f.short_name,f.name].filter(Boolean).map(normalizeName).some(n=>names.some(m=>basename(n)===basename(m))));
+  const same=eligible.filter(f=>[f.short_name,f.name].filter(Boolean).map(normalizeName).some(n=>names.some(m=>basename(n)===basename(m))));
   return same.length===1?same[0]:undefined;
 }
 const authCodes=new Set(['BAD_TOKEN','AUTH_ERROR','NO_AUTH','OAUTH_VERIFICATION_ERROR']);
@@ -158,7 +180,7 @@ export class TorBox {
           const hash = String(item?.hash || key).toLowerCase();
           if (!requested.has(hash) || !item || typeof item !== 'object') continue;
           if (listFiles) {
-            if (Array.isArray(item.files) && item.files.length) {found.set(hash, item);torrentFiles.set(hash,item,{ttl:FILE_LIST_TTL_MS,weight:fileListWeight(item)});}
+            if (Array.isArray(item.files) && item.files.length) {const slim=publicFileList(hash,item);if(slim.files.length){found.set(hash,slim);torrentFiles.set(hash,slim,{ttl:FILE_LIST_TTL_MS,weight:fileListWeight(slim)});}}
           } else {
             const listed=torrentFiles.get(hash);if(listed)found.set(hash,listed);
           }
@@ -239,7 +261,7 @@ export class TorBox {
     hash=String(hash).toLowerCase();
     if(!HASH.test(hash))throw new TorBoxError('BAD_HASH','Invalid torrent hash',400);
     const ip=viewerIp(clientIp);
-    const key=JSON.stringify([hash,chosenFile.id,chosenFile.short_name||chosenFile.name,chosenFile.size,ip||'']);
+    const key=JSON.stringify([hash,chosenFile.id,chosenFile.name||'',chosenFile.short_name||'',chosenFile.size,videoHash(chosenFile)||'',ip||'']);
     const cached=this.playLinks.get(key);if(cached)return cached;
     const failure=this.playFailures.get(key);if(failure)throw new TorBoxError(failure.code,failure.message,failure.status);
     const pending=this.playPending.get(key);if(pending)return pending;
@@ -281,7 +303,7 @@ export class TorBox {
     // TorBox Hyperdrive uses multiple official CDN domains, not just .st.
     // https://support.torbox.app/en/articles/12667085-torbox-is-being-blocked-by-my-anti-virus-software
     if (url.protocol !== 'https:' || url.username || url.password || url.port || !/(^|\.)tb-cdn\.(app|cx|io|pw|sh|st|to|earth)$/.test(url.hostname)) throw new TorBoxError('BAD_PLAYBACK_LINK', 'TorBox returned an unexpected playback host');
-    return { url: url.href, torrentId: item.id, fileId: file.id };
+    return { url: url.href, torrentId: item.id, fileId: file.id, ...(videoHash(file)?{videoHash:videoHash(file)}:{}) };
   }
 }
 
