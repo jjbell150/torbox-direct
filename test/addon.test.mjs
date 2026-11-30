@@ -35,6 +35,6 @@ test('HTTP addon uses metadata plus TorBox only and warm requests do no upstream
   const a=await fetch(base+'/stream/movie/tt123.json');const body=await a.json();assert.equal(a.status,200);assert.equal(body.streams[0].name,'4K · Recommended · IMAX · Dolby Vision · HDR');
   const count=calls.length;await fetch(base+'/stream/movie/tt123.json');assert.equal(calls.length,count);
   assert.ok(calls.every(c=>['api.torbox.app','v3-cinemeta.strem.io','zileanfortheweebs.midnightignite.me','api.knaben.org','stremthru.13377001.xyz'].includes(c.host)));
-  const token=body.streams[0].url.split('/play/')[1];const r=await fetch(base+'/play/'+token,{redirect:'manual'});assert.equal(r.status,307);assert.match(r.headers.get('location'),/^https:\/\/nexus-test/);assert.ok(!calls.some(c=>c.path.includes('createtorrent')));
+  const token=body.streams[0].url.split('/play/')[1];const beforeHead=calls.length;assert.equal((await fetch(base+'/play/'+token,{method:'HEAD',redirect:'manual'})).status,204);assert.equal(calls.length,beforeHead);assert.equal((await fetch(base+'/play/'+token,{method:'POST',redirect:'manual'})).status,405);const r=await fetch(base+'/play/'+token,{redirect:'manual'});assert.equal(r.status,307);assert.match(r.headers.get('location'),/^https:\/\/nexus-test/);assert.ok(!calls.some(c=>c.path.includes('createtorrent')));
  }finally{server.close();await once(server,'close');index.close();}
 });
