@@ -254,3 +254,32 @@ test('content hashes resolve renamed files and reject contradictory hashes',asyn
  assert.equal(target.fileId,12);assert.equal(target.videoHash,v);
  await assert.rejects(api.playback(playHash,{...playFile,name:'Renamed.mkv',short_name:'Renamed.mkv',opensubtitles_hash:'abcdef1234567890'}),{code:'FILE_NOT_FOUND'});
 });
+
+test('upstream Retry-After cooldown is endpoint-specific and avoids repeat requests',async()=>{
+ const calls=[];
+ const api=new TorBox({apiKey:'fixture',fetchImpl:async url=>{
+  const u=new URL(url);calls.push(u.pathname);
+  if(u.pathname.endsWith('/user/me'))return new Response('rate limited',{status:429,headers:{'Retry-After':'37'}});
+  if(u.pathname.endsWith('/mylist'))return success([]);
+  throw Error('unexpected');
+ }});
+ await assert.rejects(api.account(),{code:'RATE_LIMIT_EXCEEDED',status:429,retryAfter:37});
+ await assert.rejects(api.account(),error=>error.code==='RATE_LIMIT_EXCEEDED'&&error.retryAfter>0&&error.retryAfter<=37);
+ assert.deepEqual(await api.listOwned(),[]);
+ assert.deepEqual(calls,['/v1/api/user/me','/v1/api/torrents/mylist']);
+});
+test('file episode evidence overrides misleading parent folders and combined episodes do not start at the wrong episode',()=>{
+ const files=[{id:0,name:'Show.S01E01/Show.S01E02.mkv',size:100},{id:1,name:'Show.S01E02/Show.S01E01.mkv',size:200}];
+ assert.equal(selectFile(files,{season:1,episode:1}).id,1);
+ assert.equal(selectFile(files,{season:1,episode:2}).id,0);
+ const combined={id:2,name:'Show.S01E01-E02.1080p.mkv',size:300};
+ assert.equal(selectFile([combined],{season:1,episode:2}),null);
+ assert.equal(selectFile([combined],{season:1,episode:1}).id,2);
+ assert.equal(selectFile([combined,files[1]],{season:1,episode:1}).id,1);
+});
+test('movie collections prefer the requested release year and catalog aliases',()=>{
+ const files=[{id:0,name:'Example.1980.1080p.mkv',size:1000},{id:1,name:'Example.2026.1080p.mkv',size:500}];
+ assert.equal(selectFile(files,{title:'Example',year:2026}).id,1);
+ assert.equal(selectFile(files,{title:'Example',year:2010}),null);
+ assert.equal(selectFile(files,{title:'Alternate Title',aliases:['Example'],year:2026}).id,1);
+});
