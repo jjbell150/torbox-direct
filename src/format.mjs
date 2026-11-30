@@ -115,9 +115,10 @@ export function filterAndSort(streams,userData,metadata,request) {
   });
   for(const stream of streams)stream.keywordMatched=(userData.preferredKeywords||[]).some(keyword=>(stream.folderName+' '+stream.filename).toLowerCase().includes(keyword.toLowerCase()));
   const ranked=sortNative(streams,{...userData,sortCriteria:{global:[],cached:[],uncached:[],...userData.sortCriteria}},{type:request.type,isAnime:!!(request.anime||metadata.anime)});
-  // Stable ranking: verified English first, then feasible size within each
-  // language tier, then the original quality/visual preferences.
-  return ranked.sort((a,b)=>(a.audioRank??0)-(b.audioRank??0)||Number(a.overBudget)-Number(b.overBudget));
+  // Resolution is primary. Within each resolution, prefer labelled English and
+  // feasible bandwidth, then preserve the native quality/visual ordering.
+  const pixels=s=>Number(String(s.parsedFile.resolution).match(/^([0-9]+)p$/)?.[1])||0;
+  return ranked.sort((a,b)=>pixels(b)-pixels(a)||(a.audioRank??0)-(b.audioRank??0)||Number(a.overBudget)-Number(b.overBudget));
 }
 
 export function formatter(userData,metadata) {return createFormatter({userData,addonName:userData.addonName,originalLanguage:metadata.originalLanguage,year:metadata.year,primaryTitle:metadata.title});}
@@ -136,7 +137,7 @@ export function compactCard(stream) {
   const name=join([resolution,visual.includes('IMAX')?'IMAX':null,dv?'Dolby Vision':null,hdr, ...list(p.editions)]);
   const languages=list(p.languages).filter(v=>!['Original','Dual Audio','Multi','Dubbed','Ambiguous'].includes(v));
   if(languages.includes('English'))languages.sort((a,b)=>Number(b==='English')-Number(a==='English'));
-  const language=languages.length?languages.join(' + '):stream.audioRank===3?'Multiple languages (unconfirmed)':stream.audioRank===1?'Original audio (labelled)':'Audio language unconfirmed';
+  const language=languages.length?languages[0]+(languages.length>1?' +'+(languages.length-1):''):stream.audioRank===3?'Multi (unconfirmed)':stream.audioRank===1?'Original audio (labelled)':'Audio language unconfirmed';
   const sound=audio.includes('Atmos')?'Atmos':audio.includes('DTS:X')?'DTS:X':channels.some(c=>['5.1','6.1','7.1'].includes(c))?'Surround':channels.includes('2.0')?'Stereo':null;
   const size=Number(stream.size);
   const sizeLabel=Number.isFinite(size)&&size>0?(size>=1e9?Number((size/1e9).toFixed(2))+' GB':size>=1e6?Math.round(size/1e6)+' MB':Math.round(size/1e3)+' KB'):null;
