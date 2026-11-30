@@ -148,7 +148,7 @@ test('Stremio configure retains both keys and preferences without revealing cred
   const server=createServer(createHostedHandler({secret,fetchImpl:upstream(calls)}));
   server.listen(0,'127.0.0.1');await once(server,'listening');
   const base=`http://127.0.0.1:${server.address().port}`,tmdbKey='fixture-tmdb-key-0123456789';
-  const original={apiKey:KEY_A,tmdbKey,languageMode:'strict',bandwidthMbps:321,hardBandwidthCap:true};
+  const original={apiKey:KEY_A,tmdbKey,languageMode:'strict',bandwidthMbps:321,hardBandwidthCap:true,deviceProfile:'hdr10'};
   const token=cipher.seal(original),path='/'+token+'/configure';
   const post=(body,at=path,headers={})=>fetch(base+at,{method:'POST',headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)});
   const open=async response=>{
@@ -159,7 +159,7 @@ test('Stremio configure retains both keys and preferences without revealing cred
     const page=await fetch(base+path,{redirect:'manual'}),html=await page.text();
     assert.equal(page.status,200);assert.equal(page.headers.get('cache-control'),'no-store');
     assert.equal(page.headers.get('referrer-policy'),'no-referrer');
-    assert.match(html,/data-editing="true"/);assert.match(html,/value="strict" selected/);
+    assert.match(html,/data-editing="true"/);assert.match(html,/value="strict" selected/);assert.match(html,/value="hdr10" selected/);
     assert.match(html,/type="number" value="321"/);assert.match(html,/name="hardBandwidthCap" checked/);
     assert.doesNotMatch(html,/name="apiKey"[^>]* required/);
     assert.ok(!html.includes(KEY_A)&&!html.includes(tmdbKey));
@@ -178,4 +178,30 @@ test('Stremio configure retains both keys and preferences without revealing cred
     assert.equal((await post({apiKey:BAD_KEY})).status,400);
     assert.equal((await post({apiKey:''},'/api/configure')).status,400);
   }finally{server.close();await once(server,'close');}
+});
+
+test('forwarded headers cannot alter generated manifest origin; search HEAD is non-mutating',async()=>{
+ const secret=randomBytes(32).toString('base64url'),cipher=configurationCipher(secret),calls=[];
+ const server=createServer(createHostedHandler({secret,fetchImpl:upstream(calls)}));
+ server.listen(0,'127.0.0.1');await once(server,'listening');
+ const base='http://127.0.0.1:'+server.address().port;
+ try{
+  const manifest=await (await fetch(base+'/manifest.json',{headers:{'x-forwarded-host':'attacker.invalid','x-forwarded-proto':'https'}})).json();
+  assert.equal(manifest.logo,base+'/logo.png');
+  const link=base+'/'+cipher.seal({apiKey:KEY_A})+'/stream/movie/tt123.json';
+  const probe=await fetch(link,{method:'HEAD'});assert.equal(probe.status,204);assert.equal(calls.length,0);
+ }finally{server.close();await once(server,'close');}
+});
+test('search rate limits are shared across configurations for the same account',async()=>{
+ const secret=randomBytes(32).toString('base64url'),cipher=configurationCipher(secret),calls=[];
+ const server=createServer(createHostedHandler({secret,fetchImpl:upstream(calls)}));
+ server.listen(0,'127.0.0.1');await once(server,'listening');
+ const base='http://127.0.0.1:'+server.address().port;
+ const link=config=>base+'/'+cipher.seal(config)+'/stream/movie/not-an-id.json';
+ try{
+  const a=link({apiKey:KEY_A}),b=link({apiKey:KEY_A,deviceProfile:'hdr10',tmdbKey:'fixture-tmdb-key-0123456789'});
+  for(let i=0;i<120;i++)assert.equal((await fetch(i%2?a:b)).status,200);
+  const limited=await fetch(b);assert.equal(limited.status,429);assert.equal(limited.headers.get('retry-after'),'60');
+  assert.equal((await fetch(link({apiKey:KEY_B}))).status,200);assert.equal(calls.length,0);
+ }finally{server.close();await once(server,'close');}
 });
