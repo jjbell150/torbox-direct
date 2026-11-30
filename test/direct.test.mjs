@@ -223,3 +223,34 @@ test('existing finished account file plays without consulting public cache or cr
  assert.equal((await api.playback(playHash,playFile)).fileId,0);
  assert.deepEqual(calls,['/v1/api/torrents/mylist','/v1/api/torrents/requestdl']);
 });
+
+test('public cache files may omit IDs and must never share private fields',async()=>{
+ const hash='6'.repeat(40),file={name:'Example.2026.1080p.mkv',size:123456,private_url:'do-not-share',opensubtitles_hash:'1234567890abcdef'};
+ const calls=[];
+ const make=()=>new TorBox({apiKey:'fixture',fetchImpl:async(url,options)=>{
+  const u=new URL(url);calls.push(u.searchParams.get('list_files'));
+  return success({[hash]:{hash,size:file.size,account_id:999,files:[file]}});
+ }});
+ const a=await make().checkCached([hash]),b=await make().checkCached([hash]);
+ assert.deepEqual(calls,['true','false']);
+ for(const item of [a.get(hash),b.get(hash)]){
+  assert.equal(item.account_id,undefined);assert.equal(item.files[0].private_url,undefined);
+  assert.equal(item.files[0].id,0);assert.equal(item.files[0].opensubtitles_hash,'1234567890abcdef');
+ }
+});
+test('cache file IDs are not trusted to break ambiguous filename ties',async()=>{
+ const short='Example.S01E01.mkv';
+ const duplicate=[{id:0,name:'A/'+short,short_name:short,size:playFile.size},{id:1,name:'B/'+short,short_name:short,size:playFile.size}];
+ const item={id:19,hash:playHash,files:duplicate};
+ const {api}=playbackFixture({owned:()=>[item],resolveItem:()=>item});
+ await assert.rejects(api.playback(playHash,{id:0,short_name:short,size:playFile.size}),{code:'FILE_NOT_FOUND'});
+ assert.equal((await api.playback(playHash,{id:0,name:'B/'+short,short_name:short,size:playFile.size})).fileId,1);
+});
+test('content hashes resolve renamed files and reject contradictory hashes',async()=>{
+ const v='1234567890abcdef';
+ const item={id:19,hash:playHash,files:[{...playFile,name:'Renamed.mkv',short_name:'Renamed.mkv',id:12,opensubtitles_hash:v}]};
+ const {api}=playbackFixture({owned:()=>[item],resolveItem:()=>item});
+ const target=await api.playback(playHash,{...playFile,opensubtitles_hash:v});
+ assert.equal(target.fileId,12);assert.equal(target.videoHash,v);
+ await assert.rejects(api.playback(playHash,{...playFile,name:'Renamed.mkv',short_name:'Renamed.mkv',opensubtitles_hash:'abcdef1234567890'}),{code:'FILE_NOT_FOUND'});
+});
