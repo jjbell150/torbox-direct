@@ -17,13 +17,22 @@ export function matchesTitle(raw,metadata,request){
   return true;
 }
 
+// Prefer verified media associations over title-only copies of the same hash.
+export function mergeReleaseCandidates(rows){
+  const byHash=new Map();
+  for(const row of rows){
+    const old=byHash.get(row.hash);
+    if(!old||row.mediaTrusted===true&&old.mediaTrusted!==true)byHash.set(row.hash,row);
+  }
+  return [...byHash.values()];
+}
 // Independent raw hash database. Never sends account credentials or resolves video.
 export class HashDiscovery {
   constructor(index,{fetchImpl=fetch}={}){this.index=index;this.fetch=fetchImpl;this.inflight=new Map();}
   async candidates(request,metadata){
-    const key='hash-index:v5:'+request.key;
+    const key='hash-index:v6:'+request.key;
     const cached=this.index.getMetadata(key);
-    if(cached&&Date.now()-cached.cachedAt<(cached.count?3600000:60000))return {count:cached.count,source:'hash-index-cache'};
+    if(cached&&Date.now()-cached.cachedAt<(cached.complete===false?5000:cached.count?3600000:60000))return {count:cached.count,source:'hash-index-cache',complete:cached.complete!==false};
     if(this.inflight.has(key))return this.inflight.get(key);
     const task=this.load(request,metadata,key).finally(()=>this.inflight.delete(key));this.inflight.set(key,task);return task;
   }
@@ -80,9 +89,10 @@ export class HashDiscovery {
       return rows;
     })();
     const responses=await Promise.allSettled([...knaben,torz]);
-    const rows=[...new Map(responses.filter(x=>x.status==='fulfilled').flatMap(x=>x.value).map(row=>[row.hash,row])).values()];
+    const rows=mergeReleaseCandidates(responses.filter(x=>x.status==='fulfilled').flatMap(x=>x.value));
+    const complete=responses.every(x=>x.status==='fulfilled');
     if(responses.every(x=>x.status==='rejected'))throw Object.assign(new Error('Independent hash index unavailable'),{code:'HASH_INDEX_UNAVAILABLE',status:503});
-    this.index.import(rows,'independent-hash-indexes');this.index.setMetadata(key,{count:rows.length});
-    return {count:rows.length,source:'hash-index'};
+    this.index.import(rows,'independent-hash-indexes');this.index.setMetadata(key,{count:rows.length,complete});
+    return {count:rows.length,source:'hash-index',complete};
   }
 }
