@@ -2,7 +2,7 @@ import {createHmac,timingSafeEqual} from 'node:crypto';
 import {parseRequest,Catalog} from './catalog.mjs';
 import {MetadataSeed} from './seed.mjs';
 import {selectFile,TorBoxError} from './torbox.mjs';
-import {parsedStream,filterAndSort,compactCard,recommendStream,parseRelease} from './format.mjs';
+import {parsedStream,filterAndSort,compactCard,recommendStream,continuityProfile,continuityFamily,parseRelease} from './format.mjs';
 import {HashDiscovery,normalizeTitle} from './discovery.mjs';
 import {BoundedCache,memoizeParser} from './cache.mjs';
 import {parseTorrentTitle} from '@viren070/parse-torrent-title';
@@ -11,8 +11,18 @@ export function publicSources(index,{fetchImpl=fetch}={}){
   return {seed:new MetadataSeed(index,{fetchImpl}),discovery:new HashDiscovery(index,{fetchImpl})};
 }
 
-function bindResult(result,publicBase){
-  return {...result,streams:result.streams.map(stream=>({...stream,url:publicBase+'/play/'+stream.url.split('/play/')[1]}))};
+function bindResult(result,publicBase,userData,history){
+  const {series,choices,streams,metrics}=result;
+  const previous=series&&(history.get(series.id+':'+series.season+':'+(series.episode-1))||
+    (series.episode===1&&series.previousSeasonLast?history.get(series.id+':'+(series.season-1)+':'+series.previousSeasonLast):null));
+  const recommended=recommendStream(choices,userData,previous);
+  const at=choices.indexOf(recommended);
+  const order=at<0?[]:[at,...choices.map((_,i)=>i).filter(i=>i!==at)];
+  return {metrics,streams:order.map(i=>{
+    const stream=streams[i],parts=stream.name.split(' · ');
+    if(i===at)parts.splice(1,0,'Recommended');
+    return {...stream,name:parts.join(' · '),url:publicBase+'/play/'+stream.url.split('/play/')[1]};
+  })};
 }
 
 // Cached availability changes slowly, and playback rechecks TorBox before every redirect.
@@ -29,6 +39,8 @@ export class DirectEngine {
     this.seed=sources?.seed||new MetadataSeed(index,{fetchImpl});
     this.discovery=sources?.discovery||new HashDiscovery(index,{fetchImpl});
     this.cache=new BoundedCache({maxEntries:256,maxWeight:24*1024*1024});this.inflight=new Map();
+    // Private, bounded, instance-local playback-selection hints; no persistent watch log.
+    this.history=new BoundedCache({maxEntries:128,maxWeight:256*1024});
     // Release-name parses are pure and account-independent, so every engine shares them.
     this.parseTitle=sharedParseRelease;
     this.parseCandidate=sharedParseCandidate;
@@ -51,15 +63,16 @@ export class DirectEngine {
   }
   async search(type,id,publicBase) {
     const request=await this.catalog.resolve(parseRequest(type,id));const key=request.key;
+    const bind=value=>bindResult(value,publicBase,this.userData,this.history);
     const previous=this.cache.get(key);
-    if(previous)return bindResult({...previous,metrics:{...previous.metrics,totalMs:0,cache:'response'}},publicBase);
-    if(this.inflight.has(key))return bindResult(await this.inflight.get(key),publicBase);
+    if(previous)return bind({...previous,metrics:{...previous.metrics,totalMs:0,cache:'response'}});
+    if(this.inflight.has(key))return bind(await this.inflight.get(key));
     const pending=this._search(request,publicBase).then(value=>{
-      const weight=value.streams.reduce((sum,stream)=>sum+512+2*((stream.url||'').length+(stream.name||'').length+(stream.description||'').length+(stream.behaviorHints.filename||'').length),512);
+      const weight=value.streams.reduce((sum,stream)=>sum+1024+2*((stream.url||'').length+(stream.name||'').length+(stream.description||'').length+(stream.behaviorHints.filename||'').length),512);
       this.cache.set(key,value,{ttl:value.streams.length?RESULT_TTL_MS:5000,weight});
       return value;
     }).finally(()=>this.inflight.delete(key));
-    this.inflight.set(key,pending);return bindResult(await pending,publicBase);
+    this.inflight.set(key,pending);return bind(await pending);
   }
   async _search(request,publicBase) {
     const start=performance.now();
@@ -105,16 +118,22 @@ export class DirectEngine {
     // Deduplicate the actual selected file, preserving distinct remuxes/editions.
     const seen=new Set();
     const unique=ranked.filter(s=>{const key=`${s.filename}:${s.size}`;if(seen.has(key))return false;seen.add(key);return true;});
-    const recommended=recommendStream(unique,this.userData);
-    // Pin the recommended result, retaining the relative order of every alternative.
-    const ordered=recommended?[recommended,...unique.filter(s=>s!==recommended)]:unique;
-    this.onSearch?.({request,metadata:meta,rows,cached,matched,ranked:ordered});
-    const streams=ordered.map(s=>{
-      const rendered=compactCard(s,s===recommended);
-      const token=this.sign({h:s._release.hash,f:s._file.id,n:s._file.short_name||s._file.name,s:s._file.size,exp:Date.now()+24*3600000});
-      return {...rendered,url:publicBase+'/play/'+token,behaviorHints:{filename:s.filename,videoSize:s.size,folderSize:s.folderSize,service:'torbox',cached:true,notWebReady:!/^.*\.mp4$/i.test(s.filename)||/hevc|h\.?265|av1/i.test(s.parsedFile.encode||'')||s.parsedFile.visualTags.some(t=>/DV|HDR/.test(t)),bingeGroup:`torbox-direct|${s.parsedFile.resolution}|${s.parsedFile.quality}`}};
+    const series=request.type==='series'&&Number.isInteger(request.season)&&Number.isInteger(request.episode)?
+      {id:meta.imdb||request.id,season:request.season,episode:request.episode,previousSeasonLast:meta.seasonEpisodes?.[request.season-1]}:null;
+    const choices=unique.map(s=>{const p=s.parsedFile;return {hash:s._release.hash,estimatedMbps:s.estimatedMbps,overBudget:s.overBudget,audioRank:s.audioRank,library:s.library,
+      parsedFile:{resolution:p.resolution,quality:p.quality,encode:p.encode,releaseGroup:p.releaseGroup,visualTags:p.visualTags,audioTags:p.audioTags,audioChannels:p.audioChannels,languages:p.languages}};});
+    this.onSearch?.({request,metadata:meta,rows,cached,matched,ranked:unique});
+    const streams=unique.map((s,i)=>{
+      const rendered=compactCard(s);
+      const profile=continuityProfile(choices[i]);
+      // A stable group for Stremio's next-episode selection; unknown groups
+      // only match within the same pack and identical technical profile.
+      const family=continuityFamily(profile)||JSON.stringify([profile.hash,profile.resolution,profile.quality,profile.encode,profile.visual,profile.audio,profile.channels,profile.languages]);
+      const bingeGroup=series?'torbox-direct|'+createHmac('sha256',this.signingKey).update(JSON.stringify([series.id,family])).digest('base64url'):undefined;
+      const token=this.sign({h:s._release.hash,f:s._file.id,n:s._file.short_name||s._file.name,s:s._file.size,exp:Date.now()+24*3600000,...(series?{continuity:{id:series.id,season:series.season,episode:series.episode,profile}}:{})});
+      return {...rendered,url:publicBase+'/play/'+token,behaviorHints:{filename:s.filename,videoSize:s.size,folderSize:s.folderSize,service:'torbox',cached:true,notWebReady:!/^.*\.mp4$/i.test(s.filename)||/hevc|h\.?265|av1/i.test(s.parsedFile.encode||'')||s.parsedFile.visualTags.some(t=>/DV|HDR/.test(t)),...(bingeGroup?{bingeGroup}:{})}};
     });
-    const value={streams,metrics:{totalMs:Math.round(performance.now()-start),catalogMs:Math.round(catalogMs),indexMs:Math.round(indexMs),torboxMs:Math.round(torboxMs),cache:source,hashIndex:discovery.status==='fulfilled'?discovery.value.source:'unavailable',candidates:rows.length,cached:cached.size,matched:matched.length,returned:streams.length}};
+    const value={streams,choices,series,metrics:{totalMs:Math.round(performance.now()-start),catalogMs:Math.round(catalogMs),indexMs:Math.round(indexMs),torboxMs:Math.round(torboxMs),cache:source,hashIndex:discovery.status==='fulfilled'?discovery.value.source:'unavailable',candidates:rows.length,cached:cached.size,matched:matched.length,returned:streams.length}};
     return value;
   }
   async refreshLibrary() {
@@ -133,6 +152,12 @@ export class DirectEngine {
   }
   async playback(token) {
     const p=this.verify(token);
-    return this.torbox.playback(p.h,{id:p.f,short_name:p.n,size:p.s});
+    const target=await this.torbox.playback(p.h,{id:p.f,short_name:p.n,size:p.s});
+    // Only a successful playback URL resolution updates continuity. It is not
+    // proof of playback completion, and HEAD probes never call this method.
+    const c=p.continuity;
+    if(c&&typeof c.id==='string'&&Number.isInteger(c.season)&&Number.isInteger(c.episode)&&c.profile?.hash===p.h)
+      this.history.set(c.id+':'+c.season+':'+c.episode,c.profile,{ttl:48*3600000,weight:512+JSON.stringify(c.profile).length*2});
+    return target;
   }
 }
