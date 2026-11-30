@@ -205,3 +205,31 @@ test('search rate limits are shared across configurations for the same account',
   assert.equal((await fetch(link({apiKey:KEY_B}))).status,200);assert.equal(calls.length,0);
  }finally{server.close();await once(server,'close');}
 });
+
+test('private diagnostics require a valid token and same origin, read only existing files, and enforce cooldown',async()=>{
+ const secret=randomBytes(32).toString('base64url'),cipher=configurationCipher(secret),calls=[];
+ const size=1048576,privateLink='https://fixture.tb-cdn.st/test.mkv?token=private-fixture-value';
+ const server=createServer(createHostedHandler({secret,fetchImpl:async(url,options={})=>{
+  const u=new URL(url);calls.push(u.pathname);
+  if(u.pathname.endsWith('/mylist'))return new Response(JSON.stringify({success:true,data:[{id:1,hash:shared,download_finished:true,download_present:true,files:[{id:0,name:'test.mkv',size}]}]}));
+  if(u.pathname.endsWith('/requestdl'))return new Response(JSON.stringify({success:true,data:privateLink}));
+  assert.equal(u.href,privateLink);
+  const [,a,b]=options.headers.Range.match(/^bytes=(\d+)-(\d+)$/).map(Number);
+  return new Response(new Uint8Array(b-a+1),{status:206,headers:{'Content-Range':'bytes '+a+'-'+b+'/'+size}});
+ }}));
+ server.listen(0,'127.0.0.1');await once(server,'listening');
+ const base='http://127.0.0.1:'+server.address().port,token=cipher.seal({apiKey:KEY_A}),url=base+'/'+token+'/diagnostics';
+ const post=(u=url,origin=base)=>fetch(u,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:'{}'});
+ try{
+  assert.equal((await post(url,'https://attacker.invalid')).status,403);
+  assert.equal((await fetch(url)).status,404);assert.equal(calls.length,0);
+  const page=await (await fetch(base+'/'+token+'/configure')).text();
+  assert.match(page,/id="diagnosticPanel" class="result">/);
+  const first=await post();assert.equal(first.status,200);
+  const report=await first.json();assert.equal(report.ok,true);assert.equal(report.bytesRead,131072);
+  assert.ok(!JSON.stringify(report).includes(privateLink));assert.equal(calls.length,4);
+  assert.equal((await post()).status,429);assert.equal(calls.length,4);
+  const other=base+'/'+cipher.seal({apiKey:KEY_A,deviceProfile:'web'})+'/diagnostics';
+  assert.equal((await post(other)).status,429);assert.equal(calls.length,4);
+ }finally{server.close();await once(server,'close');}
+});
