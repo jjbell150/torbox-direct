@@ -128,7 +128,7 @@ export function compactCard(stream) {
   const clean=v=>typeof v==='string'?v.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g,' ').trim():'';
   const known=v=>clean(v)&&!/^unknown$/i.test(clean(v));
   const list=v=>Array.isArray(v)?[...new Set(v.filter(known).map(clean))]:[];
-  const join=v=>v.filter(Boolean).join(' · ');
+  const join=v=>[...new Set(v.filter(Boolean))].join(' · ');
   const visual=list(p.visualTags), audio=list(p.audioTags), channels=list(p.audioChannels);
   const resolution=known(p.resolution)?(p.resolution==='2160p'?'4K':clean(p.resolution)):'Video';
   const dv=visual.some(v=>['DV','HDR+DV','DV only'].includes(v));
