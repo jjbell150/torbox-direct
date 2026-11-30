@@ -2,7 +2,7 @@ import {createHmac,timingSafeEqual} from 'node:crypto';
 import {parseRequest,Catalog} from './catalog.mjs';
 import {MetadataSeed} from './seed.mjs';
 import {selectFile,TorBoxError} from './torbox.mjs';
-import {parsedStream,filterAndSort,formatter,parseRelease} from './format.mjs';
+import {parsedStream,filterAndSort,compactCard,parseRelease} from './format.mjs';
 import {HashDiscovery,normalizeTitle} from './discovery.mjs';
 import {BoundedCache,memoizeParser} from './cache.mjs';
 import {parseTorrentTitle} from '@viren070/parse-torrent-title';
@@ -106,15 +106,11 @@ export class DirectEngine {
     const seen=new Set();
     const unique=ranked.filter(s=>{const key=`${s.filename}:${s.size}`;if(seen.has(key))return false;seen.add(key);return true;});
     this.onSearch?.({request,metadata:meta,rows,cached,matched,ranked:unique});
-    const fmt=formatter(this.userData,meta);
-    const streams=await Promise.all(unique.map(async s=>{
-      const rendered=await fmt.format(s);
+    const streams=unique.map(s=>{
+      const rendered=compactCard(s);
       const token=this.sign({h:s._release.hash,f:s._file.id,n:s._file.short_name||s._file.name,s:s._file.size,exp:Date.now()+24*3600000});
-      const audio=s.audioRank===0?'English labelled':s.audioRank===1?'Original audio labelled':s.audioRank===2?'Audio unverified':s.audioRank===3?'Multilingual · English unverified':null;
-      const speed=s.estimatedMbps===null?null:'~'+s.estimatedMbps.toFixed(1)+' Mbps avg'+(s.overBudget?' (over budget)':'');
-      const detail=[audio,speed].filter(Boolean).join(' · ');
-      return {...rendered,description:[rendered.description,detail].filter(Boolean).join('\n'),url:publicBase+'/play/'+token,behaviorHints:{filename:s.filename,videoSize:s.size,folderSize:s.folderSize,service:'torbox',cached:true,notWebReady:!/^.*\.mp4$/i.test(s.filename)||/hevc|h\.?265|av1/i.test(s.parsedFile.encode||'')||s.parsedFile.visualTags.some(t=>/DV|HDR/.test(t)),bingeGroup:`torbox-direct|${s.parsedFile.resolution}|${s.parsedFile.quality}`}};
-    }));
+      return {...rendered,url:publicBase+'/play/'+token,behaviorHints:{filename:s.filename,videoSize:s.size,folderSize:s.folderSize,service:'torbox',cached:true,notWebReady:!/^.*\.mp4$/i.test(s.filename)||/hevc|h\.?265|av1/i.test(s.parsedFile.encode||'')||s.parsedFile.visualTags.some(t=>/DV|HDR/.test(t)),bingeGroup:`torbox-direct|${s.parsedFile.resolution}|${s.parsedFile.quality}`}};
+    });
     const value={streams,metrics:{totalMs:Math.round(performance.now()-start),catalogMs:Math.round(catalogMs),indexMs:Math.round(indexMs),torboxMs:Math.round(torboxMs),cache:source,hashIndex:discovery.status==='fulfilled'?discovery.value.source:'unavailable',candidates:rows.length,cached:cached.size,matched:matched.length,returned:streams.length}};
     return value;
   }
