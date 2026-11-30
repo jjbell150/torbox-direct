@@ -59,6 +59,12 @@ function matchingFile(item,chosen) {
 const authCodes=new Set(['BAD_TOKEN','AUTH_ERROR','NO_AUTH','OAUTH_VERIFICATION_ERROR']);
 const recoverCodes=new Set(['ITEM_NOT_FOUND','FILE_NOT_FOUND','TORBOX_ITEM_MISMATCH','LINK_OFFLINE']);
 const suppressCodes=new Set(['NO_LONGER_CACHED','DOWNLOAD_NOT_CACHED','FILE_NOT_FOUND','TORBOX_ITEM_MISMATCH','ITEM_NOT_FOUND','LINK_OFFLINE','NOT_READY']);
+function retrySeconds(value,now=Date.now()){
+  if(value==null||String(value).trim()==='')return 60;
+  const raw=String(value).trim();
+  const seconds=/^\d+$/.test(raw)?Number(raw):(Date.parse(raw)-now)/1000;
+  return Number.isFinite(seconds)?Math.min(86400,Math.max(1,Math.ceil(seconds))):60;
+}
 export class TorBoxError extends Error {
   constructor(code, message, status = 502) {
     super(message);
@@ -92,9 +98,19 @@ export class TorBox {
     this.playFailures=new BoundedCache({maxEntries:128,maxWeight:64*1024});
     this.playPending=new Map();
     this.ownedPending=new Map();
+    this.cooldowns=new BoundedCache({maxEntries:32,maxWeight:32});
   }
 
   async request(path, { method = 'GET', body, query = {}, timeoutMs = 30000 } = {}) {
+    const endpoint=method+' '+path;
+    const until=this.cooldowns.get(endpoint);
+    const limited=seconds=>Object.assign(new TorBoxError('RATE_LIMIT_EXCEEDED','TorBox is rate limiting this endpoint',429),{retryAfter:seconds});
+    if(until&&until>Date.now())throw limited(Math.max(1,Math.ceil((until-Date.now())/1000)));
+    const rateLimited=response=>{
+      const seconds=retrySeconds(response.headers.get('retry-after'));
+      this.cooldowns.set(endpoint,Date.now()+seconds*1000,{ttl:seconds*1000});
+      return limited(seconds);
+    };
     const url = new URL(this.baseUrl + path);
     for (const [k, v] of Object.entries(query)) url.searchParams.set(k, String(v));
     let response;
@@ -109,13 +125,16 @@ export class TorBox {
     } catch {
       throw new TorBoxError('TORBOX_UNREACHABLE', 'TorBox could not be reached');
     }
+    if(response.status===429){try{await response.body?.cancel();}catch{}throw rateLimited(response);}
     let data;
     try { data = await response.json(); } catch {
-      throw new TorBoxError(response.status===429?'RATE_LIMIT_EXCEEDED':'TORBOX_INVALID_RESPONSE', 'TorBox returned a non-JSON response', response.status===429?429:502);
+      if(response.status===401)throw new TorBoxError('AUTH_ERROR','TorBox denied authentication',401);
+      throw new TorBoxError('TORBOX_INVALID_RESPONSE', 'TorBox returned a non-JSON response', 502);
     }
     if (!response.ok || data?.success !== true) {
       const code = typeof data?.error === 'string' && /^[A-Z0-9_]+$/.test(data.error) ? data.error : response.status===429?'RATE_LIMIT_EXCEEDED':'TORBOX_ERROR';
-      const status=authCodes.has(code)||response.status===401?401:response.status===429||code==='RATE_LIMIT_EXCEEDED'?429:response.status===403?403:response.status===404?404:502;
+      if(code==='RATE_LIMIT_EXCEEDED')throw rateLimited(response);
+      const status=authCodes.has(code)||response.status===401?401:response.status===403?403:response.status===404?404:502;
       throw new TorBoxError(code, `TorBox rejected the request (${code})`, status);
     }
     return data.data;
@@ -134,17 +153,17 @@ export class TorBox {
       if(pending)waiting.push({hash,pending});else missing.push(hash);
     }
     if(missing.length){
-      const batch=this._requestCached(missing).then(({found,checked})=>{
+      const batch=this._requestCached(missing).then(({found,checked,failures})=>{
         for(const hash of checked){
           const item=found.get(hash)||null;
           const weight=item?512+(item.files||[]).reduce((sum,file)=>sum+256+2*((file.name||'').length+(file.short_name||'').length),0):64;
           if(item){this.availability.set(hash,item,{ttl:45000,weight});this.negativeAvailability.delete(hash);}
           else{this.availability.delete(hash);this.negativeAvailability.set(hash,null,{ttl:8000,weight});}
         }
-        return {found,checked};
+        return {found,checked,failures};
       });
       for(const hash of missing){
-        const pending=batch.then(({found,checked})=>{if(!checked.has(hash))throw new TorBoxError('CACHE_CHECK_INCOMPLETE','TorBox did not check this release',503);return found.get(hash);});
+        const pending=batch.then(({found,checked,failures})=>{if(!checked.has(hash))throw failures.get(hash)||new TorBoxError('CACHE_CHECK_INCOMPLETE','TorBox did not check this release',503);return found.get(hash);});
         if(!fresh){
           this.availabilityPending.set(hash,pending);
           const clear=()=>{if(this.availabilityPending.get(hash)===pending)this.availabilityPending.delete(hash);};
@@ -166,7 +185,7 @@ export class TorBox {
 
   async _requestCached(hashes) {
     const found = new Map();
-    const checked=new Set();
+    const checked=new Set(),failures=new Map();
     // TorBox's POST endpoint supports large hash arrays. Batch size is a
     // transport boundary, never a candidate cap; every hash is checked.
     const batchSize=4096;
@@ -179,13 +198,14 @@ export class TorBox {
     let succeeded=0,failure;
     for(let offset=0;offset<chunks.length;offset+=2){
       const results=await Promise.allSettled(chunks.slice(offset,offset+2).map(async({hashes:chunk,listFiles})=>({chunk,listFiles,data:await this.request('/torrents/checkcached',{method:'POST',body:{hashes:chunk},query:{format:'object',list_files:listFiles},timeoutMs:12000})})));
-      for(const result of results){
+      for(let i=0;i<results.length;i++){
+        const result=results[i],batch=chunks[offset+i];
         if(result.status==='rejected'){
           if(authCodes.has(result.reason.code)||result.reason.status===401)throw result.reason;
-          failure=result.reason;continue;
+          failure=result.reason;for(const hash of batch.hashes)failures.set(hash,failure);continue;
         }
         const {chunk,listFiles,data}=result.value;
-        if(!data||typeof data!=='object'||Array.isArray(data)){failure=new TorBoxError('TORBOX_INVALID_RESPONSE','Invalid cache response');continue;}
+        if(!data||typeof data!=='object'||Array.isArray(data)){failure=new TorBoxError('TORBOX_INVALID_RESPONSE','Invalid cache response');for(const hash of chunk)failures.set(hash,failure);continue;}
         succeeded++;for(const hash of chunk)checked.add(hash);
         const requested=new Set(chunk);
         for (const [key, item] of Object.entries(data || {})) {
@@ -200,7 +220,7 @@ export class TorBox {
       }
     }
     if(failure&&!succeeded)throw failure;
-    return {found,checked};
+    return {found,checked,failures};
   }
 
   async listOwned({ fresh = false } = {}) {
