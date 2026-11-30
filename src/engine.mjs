@@ -1,7 +1,7 @@
 import {createHmac,timingSafeEqual} from 'node:crypto';
 import {parseRequest,Catalog} from './catalog.mjs';
 import {MetadataSeed} from './seed.mjs';
-import {selectFile,TorBoxError,isPlayableOwned} from './torbox.mjs';
+import {selectFile,TorBoxError,isPlayableOwned,videoHash} from './torbox.mjs';
 import {parsedStream,filterAndSort,compactCard,recommendStream,continuityProfile,continuityFamily,parseRelease} from './format.mjs';
 import {HashDiscovery,normalizeTitle} from './discovery.mjs';
 import {BoundedCache,memoizeParser} from './cache.mjs';
@@ -86,6 +86,7 @@ export class DirectEngine {
     // items, and no loss of coverage when the slower sources complete.
     const preflight=Promise.allSettled([metadataPending,libraryPending]).then(async ([metadata])=>{
       if(metadata.status!=='fulfilled')return {hashes:new Set(),items:new Map()};
+      request.anime||=metadata.value.anime;
       const known=this.index.search(request.key,metadata.value.title,-1,{titleFallback:false});
       const hashes=new Set(known.filter(row=>!this.ownedItems?.has(row.hash)&&this.candidateMatches(row,request)).map(row=>row.hash));
       if(!hashes.size)return {hashes,items:new Map()};
@@ -124,7 +125,7 @@ export class DirectEngine {
         const extra=await this.torbox.checkCached(unchecked);
         cacheFailed||=extra.complete===false;
         for(const [hash,item] of extra)cached.set(hash,item);
-        if(extra.complete!==false)cacheError=null;
+        // A successful second batch does not erase a failed first batch.
       }catch(error){if(authFailed(error))throw error;cacheFailed=true;cacheError=error;}
     }
     if(cacheError&&!owned.size&&!cached.size)throw cacheError;
@@ -144,7 +145,13 @@ export class DirectEngine {
     const ranked=filterAndSort(matched,this.userData,meta,request);
     // Deduplicate the actual selected file, preserving distinct remuxes/editions.
     const seen=new Set();
-    const unique=ranked.filter(s=>{const key=`${s._release.hash}:${s._file.id}`;if(seen.has(key))return false;seen.add(key);return true;});
+    const unique=ranked.filter(s=>{
+      const hash=videoHash(s._file);
+      // OpenSubtitles hashes are not cryptographic. Combine with size and
+      // technical profile before collapsing copies; otherwise keep both.
+      const key=hash?JSON.stringify(['video',hash,s.size,{...continuityProfile(s),hash:undefined}]):`${s._release.hash}:${s._file.id}`;
+      if(seen.has(key))return false;seen.add(key);return true;
+    });
     const series=request.type==='series'&&Number.isInteger(request.season)&&Number.isInteger(request.episode)?
       {id:meta.imdb||request.id,season:request.season,episode:request.episode,previousSeasonLast:meta.seasonEpisodes?.[request.season-1]}:null;
     const choices=unique.map(s=>{const p=s.parsedFile;return {hash:s._release.hash,estimatedMbps:s.estimatedMbps,overBudget:s.overBudget,audioRank:s.audioRank,library:s.library,
@@ -157,8 +164,8 @@ export class DirectEngine {
       // only match within the same pack and identical technical profile.
       const family=continuityFamily(profile)||JSON.stringify([profile.hash,profile.resolution,profile.quality,profile.encode,profile.visual,profile.audio,profile.channels,profile.languages]);
       const bingeGroup=series?'torbox-direct|'+createHmac('sha256',this.signingKey).update(JSON.stringify([series.id,family])).digest('base64url'):undefined;
-      const token=this.sign({h:s._release.hash,f:s._file.id,n:s._file.short_name||s._file.name,s:s._file.size,exp:Date.now()+24*3600000,...(series?{continuity:{id:series.id,season:series.season,episode:series.episode,profile}}:{})});
-      return {...rendered,url:publicBase+'/play/'+token,behaviorHints:{filename:s.filename,videoSize:s.size,folderSize:s.folderSize,service:'torbox',cached:true,notWebReady:!/^.*\.mp4$/i.test(s.filename)||/hevc|h\.?265|av1/i.test(s.parsedFile.encode||'')||s.parsedFile.visualTags.some(t=>/DV|HDR/.test(t)),...(bingeGroup?{bingeGroup}:{})}};
+      const token=this.sign({h:s._release.hash,f:s._file.id,n:s._file.short_name||s._file.name,p:s._file.name,...(videoHash(s._file)?{v:videoHash(s._file)}:{}),s:s._file.size,exp:Date.now()+24*3600000,...(series?{continuity:{id:series.id,season:series.season,episode:series.episode,profile}}:{})});
+      return {...rendered,url:publicBase+'/play/'+token,behaviorHints:{filename:s.filename,videoSize:s.size,...(videoHash(s._file)?{videoHash:videoHash(s._file)}:{}),folderSize:s.folderSize,service:'torbox',cached:true,notWebReady:!/^.*\.mp4$/i.test(s.filename)||/hevc|h\.?265|av1/i.test(s.parsedFile.encode||'')||s.parsedFile.visualTags.some(t=>/DV|HDR/.test(t)),...(bingeGroup?{bingeGroup}:{})}};
     });
     const value={streams,choices,series,metrics:{totalMs:Math.round(performance.now()-start),catalogMs:Math.round(catalogMs),indexMs:Math.round(indexMs),torboxMs:Math.round(torboxMs),cache:source,hashIndex:discovery.status==='fulfilled'?discovery.value.source:'unavailable',partial,candidates:rows.length,cached:cached.size,matched:matched.length,returned:streams.length}};
     return value;
@@ -192,7 +199,7 @@ export class DirectEngine {
   }
   async playback(token,options={}) {
     const p=this.verify(token);
-    const target=await this.torbox.playback(p.h,{id:p.f,short_name:p.n,size:p.s},options);
+    const target=await this.torbox.playback(p.h,{id:p.f,short_name:p.n,name:p.p,size:p.s,opensubtitles_hash:p.v},options);
     // Only a successful playback URL resolution updates continuity. It is not
     // proof of playback completion, and HEAD probes never call this method.
     const c=p.continuity;
