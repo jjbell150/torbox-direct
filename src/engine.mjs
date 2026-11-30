@@ -160,7 +160,7 @@ export class DirectEngine {
     });
     const series=request.type==='series'&&Number.isInteger(request.season)&&Number.isInteger(request.episode)?
       {id:meta.imdb||request.id,season:request.season,episode:request.episode,previousSeasonLast:meta.seasonEpisodes?.[request.season-1]}:null;
-    const choices=unique.map(s=>{const p=s.parsedFile;return {hash:s._release.hash,estimatedMbps:s.estimatedMbps,overBudget:s.overBudget,audioRank:s.audioRank,library:s.library,
+    const choices=unique.map(s=>{const p=s.parsedFile;return {hash:s._release.hash,filename:s.filename,estimatedMbps:s.estimatedMbps,overBudget:s.overBudget,audioRank:s.audioRank,library:s.library,
       parsedFile:{resolution:p.resolution,quality:p.quality,encode:p.encode,releaseGroup:p.releaseGroup,visualTags:p.visualTags,audioTags:p.audioTags,audioChannels:p.audioChannels,languages:p.languages}};});
     this.onSearch?.({request,metadata:meta,rows,cached,matched,ranked:unique});
     const streams=unique.map((s,i)=>{
