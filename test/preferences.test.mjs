@@ -34,6 +34,7 @@ test('balanced, strict, and original language modes behave predictably',()=>{
 });
 test('bandwidth uses actual video size and runtime, with safe fallback and optional hard cap',()=>{
  assert.equal(estimatedMbps(54e9,meta,req),60);
+ assert.equal(estimatedMbps(900e6,{runtime:'45 min',episodeRuntimes:{'1:2':'10 min'}},{type:'series',season:1,episode:2}),12);
  assert.equal(estimatedMbps(20.25e9,{}, {type:'series'}),60);
  const huge=stream(file('English'),file('English'),80e9),small=stream(file('English'),file('English'),15e9);
  const ordered=filterAndSort([huge,small],prefs,meta,req);
