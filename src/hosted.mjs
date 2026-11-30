@@ -114,8 +114,9 @@ export function createHostedHandler({secret=process.env.TORBOX_DIRECT_SECRET,pub
   };
   const baseUrl=req=>{
     if(publicBaseUrl)return publicBaseUrl.replace(/\/+$/,'');
-    const proto=process.env.VERCEL==='1'||req.socket?.encrypted?'https':'http';
     const host=String(req.headers.host||'').trim();
+    const loopback=/^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(host);
+    const proto=(process.env.VERCEL==='1'&&!loopback)||req.socket?.encrypted?'https':'http';
     if(!/^[A-Za-z0-9.-]+(:\d{1,5})?$/.test(host)||!/^https?$/.test(proto))throw new ConfigurationError('BAD_HOST','Unknown host.',400);
     return `${proto}://${host}`;
   };
