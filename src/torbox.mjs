@@ -28,8 +28,9 @@ export function videoHash(file) {
 }
 // Public file lists contain immutable file metadata only, never account fields.
 function publicFileList(hash,item) {
-  const files=item.files.filter(f=>Number.isInteger(f?.id)&&Number.isSafeInteger(Number(f.size))&&Number(f.size)>0&&(typeof f.name==='string'||typeof f.short_name==='string')).map(f=>({
-    id:f.id,name:typeof f.name==='string'?f.name:f.short_name,
+  const files=item.files.map((f,index)=>({f,index})).filter(({f})=>f&&Number.isSafeInteger(Number(f.size))&&Number(f.size)>0&&(typeof f.name==='string'||typeof f.short_name==='string')).map(({f,index})=>({
+    // The cache API need not expose account file IDs; this index is only a local hint.
+    id:Number.isInteger(f.id)?f.id:index,name:typeof f.name==='string'?f.name:f.short_name,
     ...(typeof f.short_name==='string'?{short_name:f.short_name}:{}),size:Number(f.size),
     ...(videoHash(f)?{opensubtitles_hash:videoHash(f)}:{})
   }));
@@ -161,7 +162,9 @@ export class TorBox {
     // transport boundary, never a candidate cap; every hash is checked.
     const batchSize=4096;
     const chunks=[];
-    const known=hashes.filter(hash=>torrentFiles.get(hash)),unknown=hashes.filter(hash=>!torrentFiles.get(hash));
+    const knownFiles=new Map();
+    for(const hash of hashes){const files=torrentFiles.get(hash);if(files)knownFiles.set(hash,files);}
+    const known=hashes.filter(hash=>knownFiles.has(hash)),unknown=hashes.filter(hash=>!knownFiles.has(hash));
     for(const [group,listFiles] of [[unknown,true],[known,false]])
       for(let offset=0;offset<group.length;offset+=batchSize)chunks.push({hashes:group.slice(offset,offset+batchSize),listFiles});
     let succeeded=0,failure;
@@ -182,7 +185,7 @@ export class TorBox {
           if (listFiles) {
             if (Array.isArray(item.files) && item.files.length) {const slim=publicFileList(hash,item);if(slim.files.length){found.set(hash,slim);torrentFiles.set(hash,slim,{ttl:FILE_LIST_TTL_MS,weight:fileListWeight(slim)});}}
           } else {
-            const listed=torrentFiles.get(hash);if(listed)found.set(hash,listed);
+            const listed=knownFiles.get(hash);if(listed)found.set(hash,listed);
           }
         }
       }
