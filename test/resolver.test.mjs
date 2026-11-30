@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {ReleaseIndex} from '../src/index.mjs';
 import {DirectEngine} from '../src/engine.mjs';
-import {HashDiscovery} from '../src/discovery.mjs';
+import {HashDiscovery,mergeReleaseCandidates} from '../src/discovery.mjs';
+import {MetadataSeed} from '../src/seed.mjs';
 import {selectFile} from '../src/torbox.mjs';
 const prefs=JSON.parse(readFileSync(new URL('../deployment/preferences.json',import.meta.url),'utf8'));
 
@@ -43,4 +44,51 @@ test('independent discovery validates titles and keeps unverified title matches 
   assert.ok(calls.every(host=>['api.knaben.org','stremthru.13377001.xyz'].includes(host)));
   const before=calls.length;await discovery.candidates(request,{title:'Example',year:2026});assert.equal(calls.length,before);
  }finally{index.close();}
+});
+
+test('verified ID association cannot be overwritten by title-only duplicate',()=>{
+ const hash='a'.repeat(40);
+ const verified={hash,title:'Example.2026',mediaTrusted:true};
+ const unverified={hash,title:'Example',mediaTrusted:false};
+ assert.deepEqual(mergeReleaseCandidates([verified,unverified]),[verified]);
+ assert.deepEqual(mergeReleaseCandidates([unverified,verified]),[verified]);
+});
+test('incomplete discovery is marked partial and retried instead of cached for an hour',async()=>{
+ const index=new ReleaseIndex();let failing=true,calls=0;
+ const hash='a'.repeat(40),request={type:'movie',key:'movie:tt9876543'},metadata={title:'Example',year:2026,imdb:'tt9876543'};
+ const discovery=new HashDiscovery(index,{fetchImpl:async url=>{
+  calls++;
+  if(new URL(url).hostname==='api.knaben.org')return new Response(JSON.stringify({hits:[{hash,title:'Example.2026.2160p.WEB-DL',bytes:100}]}));
+  if(failing)return new Response('{}',{status:503});
+  return new Response(JSON.stringify({channel:{items:[]}}));
+ }});
+ try{
+  const first=await discovery.candidates(request,metadata);assert.equal(first.complete,false);
+  const state=index.getMetadata('hash-index:v6:'+request.key);assert.equal(state.complete,false);
+  index.db.prepare('UPDATE metadata SET updated_at=? WHERE media=?').run(Date.now()-6000,'hash-index:v6:'+request.key);
+  const before=calls;failing=false;const second=await discovery.candidates(request,metadata);
+  assert.equal(second.complete,true);assert.ok(calls>before);
+ }finally{index.close();}
+});
+test('private library snapshot prunes deleted entries',()=>{
+ const index=new ReleaseIndex();const hash='a'.repeat(40),other='b'.repeat(40);
+ try{
+  index.replaceSource([{hash,title:'Example'},{hash:other,title:'Example'}],'torbox-library');
+  index.replaceSource([{hash:other,title:'Example'}],'torbox-library');
+  assert.deepEqual(index.search('movie:tt123','Example',-1).map(x=>x.hash),[other]);
+ }finally{index.close();}
+});
+test('owned files survive public cache failures and distinct same-name releases survive deduplication',async()=>{
+ const index=new ReleaseIndex(),libraryIndex=new ReleaseIndex(),a='a'.repeat(40),b='b'.repeat(40),c='c'.repeat(40);
+ const file={id:0,name:'Example.2026.2160p.WEB-DL.mkv',size:10000000000};
+ const own=[a,b].map(hash=>({hash,name:file.name,size:file.size,files:[file],download_finished:true,download_present:true}));
+ index.import([{hash:c,title:file.name,media:['movie:tt123']}],'fixture');
+ const engine=new DirectEngine({index,libraryIndex,userData:prefs,signingKey:'fixture',sources:{seed:{candidates:async()=>({source:'fixture',complete:false})},discovery:{candidates:async()=>({source:'fixture',complete:true})}},torbox:{listOwned:async()=>own,checkCached:async hashes=>{assert.deepEqual(hashes,[c]);throw Object.assign(Error('temporary outage'),{status:503});}},fetchImpl:async()=>new Response(JSON.stringify({meta:{name:'Example',releaseInfo:'2026'}}))});
+ try{
+  let now=0;engine.cache.now=()=>now;
+  const result=await engine.search('movie','tt123','https://fixture.invalid');
+  assert.equal(result.streams.length,2);assert.equal(result.metrics.partial,true);
+  assert.equal(engine.cache.get('movie:tt123').streams.length,2);
+  now=5001;assert.equal(engine.cache.get('movie:tt123'),undefined);
+ }finally{index.close();libraryIndex.close();}
 });
