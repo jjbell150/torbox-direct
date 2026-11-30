@@ -69,3 +69,32 @@ test('title words and non-Latin release groups do not invent audio languages',()
  const stream=parsedStream({hash:hash(1),title:f.name,mediaMatched:true},{},f,{season:1,episode:2});
  assert.equal(filterAndSort([stream],prefs,{title:'Example',originalLanguage:'German'},{type:'series',season:1,episode:2}).length,1);
 });
+
+test('public-index pruning removes stale discoveries and invalidates their freshness markers',()=>{
+ const index=new ReleaseIndex(),media='movie:tt123',other='movie:tt456',h1=hash(1),h2=hash(2),h3=hash(3);
+ try{
+  index.import([{hash:h1,title:'Stale',media:[media]},{hash:h2,title:'Keep',media:[other]}],'zilean-metadata-seed');
+  index.import([{hash:h3,title:'Permanent',media:['movie:tt789']}],'manual');
+  for(const key of [media,other]){
+   index.setMetadata('seed:v6:'+key,{count:1});index.setMetadata('hash-index:v6:'+key,{count:1});
+  }
+  index.db.prepare('UPDATE releases SET updated_at=? WHERE hash=?').run(Date.now()-8*86400000,h1);
+  index.prunePublic({maxReleases:10,maxLinks:10,maxMetadata:10});
+  assert.equal(index.search(media,'Stale',-1,{titleFallback:false}).length,0);
+  assert.equal(index.getMetadata('seed:v6:'+media),null);assert.equal(index.getMetadata('hash-index:v6:'+media),null);
+  assert.ok(index.getMetadata('seed:v6:'+other));assert.equal(index.stats().releases,2);
+  index.prunePublic({maxReleases:1,maxLinks:10,maxMetadata:10});
+  assert.equal(index.stats().releases,1);assert.equal(index.search('movie:tt789','Permanent',-1).length,1);
+ }finally{index.close();}
+});
+test('public index limits association count and protects verified titles',()=>{
+ const index=new ReleaseIndex(),h=hash(4);
+ try{
+  index.import([{hash:h,title:'Verified Example',media:['movie:tt100','movie:tt200','movie:tt300']}],'independent-hash-indexes');
+  index.import([{hash:h,title:'Wrong title',media:['movie:tt100'],mediaTrusted:false}],'zilean-metadata-seed');
+  assert.equal(index.search('movie:tt100','Example',-1,{titleFallback:false})[0].title,'Verified Example');
+  index.prunePublic({maxReleases:10,maxLinks:1,maxMetadata:10});
+  assert.equal(index.db.prepare('SELECT COUNT(*) AS n FROM media_releases').get().n,1);
+  assert.equal(index.stats().releases,1);
+ }finally{index.close();}
+});
