@@ -15,8 +15,8 @@ test('a failed cache check is not accepted just because HTTP is 200',async()=>{
  await assert.rejects(()=>api.checkCached([hash]),{code:'BAD_TOKEN'});
 });
 test('uncached release never triggers account creation',async()=>{
- const calls=[];const api=new TorBox({apiKey:'test-key',fetchImpl:async(url)=>{calls.push(new URL(url).pathname);return json({success:true,data:{}});}});
- await assert.rejects(()=>api.ensureOwned(hash),{code:'NO_LONGER_CACHED'});assert.equal(calls.length,1);
+ const calls=[];const api=new TorBox({apiKey:'test-key',fetchImpl:async(url)=>{calls.push(new URL(url).pathname);return json({success:true,data:new URL(url).pathname.endsWith('mylist')?[]:{}});}});
+ await assert.rejects(()=>api.ensureOwned(hash),{code:'NO_LONGER_CACHED'});assert.equal(calls.length,2);assert.ok(!calls.some(x=>x.endsWith('createtorrent')));
 });
 test('a new cached release can only be added with add_only_if_cached',async()=>{
  let form;
@@ -210,4 +210,16 @@ test('file selection recognizes episode air dates and season context without wro
  assert.equal(selectFile(files,{season:2,episode:9,airDate:'2026-11-30'}),null);
  assert.equal(selectFile([{id:0,name:'opaque.mkv',size:100}],{season:2,episode:9,folderName:'Show.S02E09.1080p'}).id,0);
  assert.equal(selectFile([{id:0,name:'Show.S02E08.mkv',size:100}],{season:2,episode:9,folderName:'Show.S02E09.1080p'}),null);
+});
+
+test('existing finished account file plays without consulting public cache or creating a download',async()=>{
+ const calls=[];
+ const api=new TorBox({apiKey:'fixture',fetchImpl:async url=>{
+  const u=new URL(url);calls.push(u.pathname);
+  if(u.pathname.endsWith('mylist'))return success([{id:19,hash:playHash,download_finished:true,download_present:true,files:[playFile]}]);
+  if(u.pathname.endsWith('requestdl'))return success('https://store.tb-cdn.io/video.mkv');
+  throw Error('unexpected public cache request or account mutation');
+ }});
+ assert.equal((await api.playback(playHash,playFile)).fileId,0);
+ assert.deepEqual(calls,['/v1/api/torrents/mylist','/v1/api/torrents/requestdl']);
 });
