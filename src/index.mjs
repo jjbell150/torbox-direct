@@ -31,6 +31,19 @@ export class ReleaseIndex {
     return added;
   }
 
+  // Only used on the private per-account snapshot, never the shared public index.
+  replaceSource(rows,source) {
+    const keep=new Set(rows.map(row=>String(row.hash||'').toLowerCase()));
+    this.import(rows,source);
+    const remove=this.db.prepare('DELETE FROM releases WHERE hash=? AND source=?');
+    const removeLinks=this.db.prepare('DELETE FROM media_releases WHERE hash=?');
+    const old=this.db.prepare('SELECT hash FROM releases WHERE source=?').all(source);
+    this.db.exec('BEGIN IMMEDIATE');
+    try{
+      for(const {hash} of old)if(!keep.has(hash)){removeLinks.run(hash);remove.run(hash,source);}
+      this.db.exec('COMMIT');
+    }catch(error){this.db.exec('ROLLBACK');throw error;}
+  }
   search(media, title, limit = 500, {titleFallback = true} = {}) {
     const exact = this.db.prepare('SELECT r.*,m.verified AS mediaMatched FROM releases r JOIN media_releases m ON r.hash=m.hash WHERE m.media=? LIMIT ?').all(media,limit);
     if(!titleFallback)return exact;
