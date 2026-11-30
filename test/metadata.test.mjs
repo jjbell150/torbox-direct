@@ -55,3 +55,38 @@ test('TMDB catalog IDs resolve without a second user key and remain distinct for
   assert.equal(calls.filter(x=>x.hostname==='query.wikidata.org').length,2);
  }finally{index.close();}
 });
+
+test('next episode uses prior successful selection even on prefetched cache; binge groups are scoped',async()=>{
+ const index=new ReleaseIndex(),libraryIndex=new ReleaseIndex(),otherLibrary=new ReleaseIndex();
+ const hashes=['a'.repeat(40),'b'.repeat(40)];
+ const groups=['GROUPA','GROUPB'];
+ const size=900e6;
+ const files=groups.map(group=>[1,2].map(ep=>({id:ep,name:'Example.S01E0'+ep+'.1080p.WEB-DL.English.HEVC-'+group+'.mkv',size})));
+ for(let i=0;i<2;i++)index.import([{hash:hashes[i],title:'Example.S01.1080p.WEB-DL.English.HEVC-'+groups[i],size:size*2,media:['series:tt123:1:1','series:tt123:1:2']}],'fixture');
+ let checks=0,fail=false;
+ const torbox={listOwned:async()=>[],checkCached:async hs=>{checks++;return new Map(hs.map(h=>[h,{hash:h,size:size*2,files:files[hashes.indexOf(h)]}]));},playback:async()=>{if(fail)throw Error('failed');return {url:'https://example.invalid/video'};}};
+ const create=(libraryIndex,signingKey)=>new DirectEngine({index,libraryIndex,signingKey,torbox,userData:{...JSON.parse(readFileSync(new URL('../deployment/preferences.json',import.meta.url),'utf8')),languageMode:'balanced',bandwidthMbps:100},sources:{seed:{candidates:async()=>({source:'fixture'})},discovery:{candidates:async()=>({source:'fixture'})}},fetchImpl:async()=>new Response(JSON.stringify({meta:{name:'Example',releaseInfo:'2026',runtime:'45 min',videos:[{season:1,episode:1,runtime:'10 min'},{season:1,episode:2,runtime:'10 min'}]}}))});
+ const engine=create(libraryIndex,'account-one'),other=create(otherLibrary,'account-two');
+ const base='https://fixture.invalid/one',search=(e,ep)=>e.search('series','tt123:1:'+ep,base);
+ try{
+   const first=await search(engine,1),prefetch=await search(engine,2);
+   assert.equal(first.streams.length,2);assert.equal(prefetch.streams.length,2);
+   const initial=prefetch.streams[0].behaviorHints.bingeGroup;
+   const alternate=first.streams.find(s=>s.behaviorHints.bingeGroup!==initial);
+   assert.ok(alternate);assert.ok(prefetch.streams.some(s=>s.behaviorHints.bingeGroup===alternate.behaviorHints.bingeGroup));
+   const token=alternate.url.split('/play/')[1];
+   const before=checks;
+   fail=true;await assert.rejects(engine.playback(token),/failed/);
+   assert.equal((await search(engine,2)).streams[0].behaviorHints.bingeGroup,initial);
+   fail=false;await engine.playback(token);
+   const updated=await search(engine,2);
+   assert.equal(updated.streams[0].behaviorHints.bingeGroup,alternate.behaviorHints.bingeGroup);
+   assert.equal(updated.streams.filter(s=>s.name.includes('Recommended')).length,1);
+   assert.equal(checks,before,'prefetched results are re-ranked without upstream checks');
+   assert.equal(updated.metrics.cache,'response');
+   assert.ok(!('choices' in updated)&&!('series' in updated));
+   const separate=await search(other,2);
+   assert.ok(separate.streams.every(s=>!updated.streams.some(t=>t.behaviorHints.bingeGroup===s.behaviorHints.bingeGroup)));
+   await assert.rejects(other.playback(token),{code:'INVALID_LINK'});
+ }finally{index.close();libraryIndex.close();otherLibrary.close();}
+});
