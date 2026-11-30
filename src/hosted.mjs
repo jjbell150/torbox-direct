@@ -2,7 +2,7 @@ import {existsSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {TorBox} from './torbox.mjs';
+import {TorBox,requestViewerIp} from './torbox.mjs';
 import {ReleaseIndex} from './index.mjs';
 import {DirectEngine,publicSources} from './engine.mjs';
 import {configurationCipher,ConfigurationError} from './configuration.mjs';
@@ -195,7 +195,7 @@ export function createHostedHandler({secret=process.env.TORBOX_DIRECT_SECRET,pub
         try{
           // A player probe must not mutate the account or create a download link.
           if(req.method==='HEAD'){engine.verify(play[1]);res.writeHead(204,{...SECURITY_HEADERS,...addonHeaders});res.end();return;}
-          const target=await engine.playback(play[1]);
+          const target=await engine.playback(play[1],{clientIp:requestViewerIp(req)});
           console.log(JSON.stringify({event:'playback'}));
           res.writeHead(307,{...SECURITY_HEADERS,...addonHeaders,Location:target.url});res.end();return;
         }finally{engine.activeRequests--;}
