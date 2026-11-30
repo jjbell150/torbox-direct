@@ -124,3 +124,27 @@ test('valid subtitle hashes reach Stremio and identical profile copies collapse 
   assert.equal(streams.filter(s=>!s.behaviorHints.videoHash).length,1);
  }finally{index.close();libraryIndex.close();}
 });
+
+test('matching duplicate copies recover before redirect but account errors never fail over',async()=>{
+ const index=new ReleaseIndex(),libraryIndex=new ReleaseIndex(),a='3'.repeat(40),b='4'.repeat(40),c='5'.repeat(40);
+ const file={id:0,name:'Example.2026.1080p.WEB-DL.mkv',size:3000000000,opensubtitles_hash:'1234567890abcdef'};
+ const files=[a,b,c].map((hash,i)=>({hash,name:file.name,size:file.size,files:[{...file,...(i===2?{opensubtitles_hash:'fedcba0987654321'}:{})}],download_finished:true,download_present:true}));
+ let failure='DOWNLOAD_NOT_CACHED';const calls=[];
+ const engine=new DirectEngine({index,libraryIndex,userData:prefs,signingKey:'fixture',sources:{seed:{candidates:async()=>({source:'fixture'})},discovery:{candidates:async()=>({source:'fixture'})}},torbox:{listOwned:async()=>files,checkCached:async()=>{throw Error('unexpected public check');},playback:async hash=>{calls.push(hash);if(calls.length===1)throw Object.assign(Error(failure),{code:failure});return {url:'https://fixture.invalid/video'};}},fetchImpl:async()=>new Response(JSON.stringify({meta:{name:'Example',releaseInfo:'2026'}}))});
+ try{
+  const {streams}=await engine.search('movie','tt123','https://fixture.invalid');
+  const stream=streams.find(s=>s.behaviorHints.videoHash===file.opensubtitles_hash);
+  const token=stream.url.split('/play/')[1],p=engine.verify(token);
+  assert.equal(p.alternatives.length,1);assert.equal(p.alternatives[0].v,p.v);
+  assert.ok(!p.alternatives.some(x=>x.h===c));
+  const target=await engine.playback(token);assert.equal(target.failover,true);
+  assert.deepEqual(calls,[p.h,p.alternatives[0].h]);
+  calls.length=0;failure='RATE_LIMIT_EXCEEDED';
+  await assert.rejects(engine.playback(token),{code:failure});assert.deepEqual(calls,[p.h]);
+  calls.length=0;failure='BAD_TOKEN';
+  await assert.rejects(engine.playback(token),{code:failure});assert.deepEqual(calls,[p.h]);
+  calls.length=0;failure='NO_LONGER_CACHED';
+  const distinct=streams.find(s=>s!==stream).url.split('/play/')[1];
+  await assert.rejects(engine.playback(distinct),{code:failure});assert.equal(calls.length,1);
+ }finally{index.close();libraryIndex.close();}
+});
