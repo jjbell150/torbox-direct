@@ -149,6 +149,12 @@ test('Stremio configure retains both keys and preferences without revealing cred
     assert.match(html,/type="number" value="321"/);assert.match(html,/name="hardBandwidthCap" checked/);
     assert.doesNotMatch(html,/name="apiKey"[^>]* required/);
     assert.ok(!html.includes(KEY_A)&&!html.includes(tmdbKey));
+    assert.match(html,/<input id="apiKey"[^>]*placeholder="••••••••••••••••"/);
+    assert.match(html,/<input id="tmdbKey"[^>]*placeholder="••••••••••••••••"/);
+    assert.doesNotMatch(html,/<input id="apiKey"[^>]*value=/);
+    assert.doesNotMatch(html,/<input id="tmdbKey"[^>]*value=/);
+    const noTmdb=await (await fetch(base+'/'+cipher.seal({apiKey:KEY_A})+'/configure')).text();
+    assert.match(noTmdb,/<input id="tmdbKey"[^>]*placeholder="Optional TMDB API key"/);
     assert.deepEqual(await open(await post({apiKey:'',tmdbKey:'',bandwidthMbps:250})),{...original,bandwidthMbps:250});
     assert.deepEqual(await open(await post({apiKey:KEY_B,clearTmdbKey:true})),{...original,apiKey:KEY_B,tmdbKey:undefined});
     assert.equal((await post({},path,{Origin:'https://wrong.example'})).status,403);
