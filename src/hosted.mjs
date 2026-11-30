@@ -92,7 +92,8 @@ export function createHostedHandler({secret=process.env.TORBOX_DIRECT_SECRET,pub
     if(activeSearches>=MAX_ACTIVE_SEARCHES)throw new ConfigurationError('ADDON_BUSY','Try again shortly.',503);
     // Maintenance never deletes candidates while an admitted search is using the index.
     if(!activeSearches&&now-lastMaintenance>=PUBLIC_INDEX_MAINTENANCE_MS){
-      try{index.prunePublic();lastMaintenance=now;}
+      lastMaintenance=now;
+      try{index.prunePublic();}
       catch{console.log(JSON.stringify({event:'index-maintenance-error'}));}
     }
     state.count++;state.active++;activeSearches++;
@@ -193,7 +194,7 @@ export function createHostedHandler({secret=process.env.TORBOX_DIRECT_SECRET,pub
         // Prove the key works before handing out a link. The key is not logged or kept.
         try{await new TorBox({apiKey:config.apiKey,fetchImpl}).account();}
         catch(error){
-          if(error.status===429)throw new ConfigurationError('TORBOX_RATE_LIMITED','TorBox is rate limiting requests. Try again shortly.',429);
+          if(error.status===429)throw Object.assign(new ConfigurationError('TORBOX_RATE_LIMITED','TorBox is rate limiting requests. Try again shortly.',429),{retryAfter:error.retryAfter});
           if(error.status>=500||error.code==='TORBOX_UNREACHABLE'||error.code==='TORBOX_INVALID_RESPONSE')throw new ConfigurationError('TORBOX_UNAVAILABLE','TorBox is not answering right now. Try again shortly.',503);
           throw new ConfigurationError('TORBOX_REJECTED_KEY','TorBox did not accept this API key. Check it and try again.');
         }
@@ -236,7 +237,7 @@ export function createHostedHandler({secret=process.env.TORBOX_DIRECT_SECRET,pub
           console.log(JSON.stringify({event:'search-error',code:error.code||'INTERNAL_ERROR'}));
           // An unsupported ID is a normal "no streams" answer, not an addon failure.
           if(error.code==='UNSUPPORTED_ID')return send(200,{streams:[]},addonHeaders);
-          return send(error.status||502,{streams:[],error:{code:error.code||'REQUEST_FAILED',message:error.code?error.message:'Request failed'}},addonHeaders);
+          return send(error.status||502,{streams:[],error:{code:error.code||'REQUEST_FAILED',message:error.code?error.message:'Request failed'}},{...addonHeaders,...(error.status===429?{'Retry-After':String(error.retryAfter||60)}:{})});
         }finally{engine.activeRequests--;releaseSearch();}
       }
       const play=rest.match(/^play\/([A-Za-z0-9_.-]+)$/);
@@ -254,7 +255,7 @@ export function createHostedHandler({secret=process.env.TORBOX_DIRECT_SECRET,pub
     } catch(error) {
       const status=error.status||(error instanceof ConfigurationError?400:502);
       if(!(error instanceof ConfigurationError))console.log(JSON.stringify({event:'error',code:error.code||'INTERNAL_ERROR'}));
-      return send(status,{error:{code:error.code||'REQUEST_FAILED',message:error.code?error.message:'Request failed'}},{'Access-Control-Allow-Origin':'*',...(status===429?{'Retry-After':'60'}:{})});
+      return send(status,{error:{code:error.code||'REQUEST_FAILED',message:error.code?error.message:'Request failed'}},{'Access-Control-Allow-Origin':'*',...(status===429?{'Retry-After':String(error.retryAfter||60)}:{})});
     }
   };
 }
