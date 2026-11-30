@@ -195,9 +195,9 @@ export function createHostedHandler({secret=process.env.TORBOX_DIRECT_SECRET,pub
         const engine=engineFor(config);engine.activeRequests=(engine.activeRequests||0)+1;
         try{
           // A player probe must not mutate the account or create a download link.
-          if(req.method==='HEAD'){engine.verify(play[1]);res.writeHead(204,{...SECURITY_HEADERS,...addonHeaders});res.end();return;}
+          if(req.method==='HEAD'){const target=engine.probePlayback(play[1],{clientIp:requestViewerIp(req)});res.writeHead(target?307:204,{...SECURITY_HEADERS,...addonHeaders,...(target?{Location:target.url}:{})});res.end();return;}
           const target=await engine.playback(play[1],{clientIp:requestViewerIp(req)});
-          console.log(JSON.stringify({event:'playback'}));
+          console.log(JSON.stringify({event:'playback',failover:target.failover===true}));
           res.writeHead(307,{...SECURITY_HEADERS,...addonHeaders,Location:target.url});res.end();return;
         }finally{engine.activeRequests--;}
       }
