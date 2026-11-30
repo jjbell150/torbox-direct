@@ -3,6 +3,7 @@ const form=document.querySelector('form'),status=document.querySelector('#status
 const output=document.querySelector('#result'),manifest=document.querySelector('#manifest');
 const submit=document.querySelector('#generate');
 const editing=()=>form.dataset.editing==='true';
+const diagnosticPanel=document.querySelector('#diagnosticPanel'),diagnosticButton=document.querySelector('#diagnosticButton'),diagnosticStatus=document.querySelector('#diagnosticStatus');
 form.addEventListener('submit',async event=>{
   event.preventDefault();submit.disabled=true;output.hidden=true;manifest.value='';status.textContent='Saving your configuration…';
   try{
@@ -11,13 +12,25 @@ form.addEventListener('submit',async event=>{
     if(!response.ok)throw new Error(data.error?.message||'Could not create your link. Try again.');
     form.elements.apiKey.value='';form.elements.tmdbKey.value='';form.elements.clearTmdbKey.checked=false;form.dataset.editing='true';form.elements.apiKey.required=false;form.elements.apiKey.placeholder='••••••••••••••••';form.elements.tmdbKey.placeholder=data.hasTmdbKey?'••••••••••••••••':'Optional TMDB API key';document.querySelector('#removeTmdb').hidden=!data.hasTmdbKey;submit.textContent='Save configuration';history.replaceState(null,'',new URL(data.manifestUrl).pathname.replace(/manifest\\.json$/, 'configure'));manifest.value=data.manifestUrl;output.hidden=false;status.textContent='Saved. Select Install in Stremio to apply the updated configuration.';
     document.querySelector('#install').href=data.manifestUrl.replace(/^https?:/, 'stremio:');
-    manifest.focus();manifest.select();
+    diagnosticPanel.hidden=false;manifest.focus();manifest.select();
   }catch(error){status.textContent=error.message||'Could not connect. Try again.';}
   finally{submit.disabled=false;}
 });
 document.querySelector('#copy').addEventListener('click',async()=>{
   try{await navigator.clipboard.writeText(manifest.value);status.textContent='Copied. Paste this URL into Stremio or Nuvio.';}
   catch{manifest.focus();manifest.select();status.textContent='Select and copy the link, then paste it into Nuvio.';}
+});
+diagnosticButton.addEventListener('click',async()=>{
+  if(!editing())return;
+  diagnosticButton.disabled=true;diagnosticStatus.textContent='Checking an existing completed library video…';
+  try{
+    const response=await fetch(location.pathname.replace(/configure$/, 'diagnostics'),{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json'},body:'{}'});
+    const report=await response.json();
+    if(!response.ok)throw new Error(report.error?.message||'Diagnostic unavailable.');
+    const labels={'account-library':'Account library','completed-video':'Completed video','playback-link':'Playback link','first-range':'First bytes','seek-range':'Seek to end'};
+    diagnosticStatus.textContent=report.checks.map(c=>(c.ok?'PASS: ':'FAIL: ')+(labels[c.name]||c.name)+(c.code?' ('+c.code+')':'')).join(' | ')+(report.ok?' · 128 KiB verified.':'');
+  }catch(error){diagnosticStatus.textContent=error.message||'Diagnostic unavailable.';}
+  finally{diagnosticButton.disabled=false;}
 });
 `;
 
@@ -37,14 +50,16 @@ export const configureHTML=`<!doctype html>
 <button id="generate" type="submit">Generate private manifest URL</button></form>
 <div id="status" role="status" aria-live="polite"></div>
 <section id="result" class="result" hidden><h2>Add to Stremio or Nuvio</h2><label for="manifest">Private manifest URL</label><input id="manifest" readonly autocomplete="off" spellcheck="false"><div class="actions"><button id="copy" type="button">Copy manifest URL</button><a id="install" class="install">Install in Stremio</a></div><p>Paste the copied URL into Nuvio’s addon URL field. <strong>Treat this link like your TorBox API key.</strong> TorBox’s own download links contain your API key, so anyone who has this link can play through your account and read the key from a playback redirect.</p></section>
+<section id="diagnosticPanel" class="result" hidden><h2>Playback diagnostics</h2><p>Check a completed video already in your TorBox library. Reads 128 KiB from the CDN when successful; never adds a download. This tests the hosting server's connection, not your home's speed or decoder.</p><button id="diagnosticButton" type="button">Test playback connection</button><p id="diagnosticStatus" role="status" aria-live="polite"></p></section>
 <p class="privacy">New installations start empty. Existing installations retain credentials and preferences; leave saved key fields blank to keep them. Your key is encrypted into your private link, not stored in a database, file or browser storage. The server decrypts your link only while answering your own requests, so you are trusting whoever runs this instance, as with any hosted addon. If a link leaks, regenerate your TorBox API key: every old link stops working.</p>
 <footer>Release metadata index → direct TorBox cache checks → TorBox playback. <a href="/source.zip">Source · AGPL-3.0</a></footer>
-</main><script src="/configure.js?v=3" defer></script></body></html>`;
+</main><script src="/configure.js?v=4" defer></script></body></html>`;
 
 // Only validated enum, integer and boolean preferences enter the HTML. Never render raw keys.
 export function renderConfiguration(config) {
   if(!config)return configureHTML;
   return configureHTML.replace('data-editing="false"','data-editing="true"')
+    .replace('id="diagnosticPanel" class="result" hidden','id="diagnosticPanel" class="result"')
     .replace('required placeholder="Enter your own API key"','placeholder="••••••••••••••••"')
     .replace('id="tmdbKey" name="tmdbKey"','id="tmdbKey" name="tmdbKey" placeholder="'+(config.tmdbKey?'••••••••••••••••':'Optional TMDB API key')+'"')
     .replace('id="removeTmdb" hidden',config.tmdbKey?'id="removeTmdb"':'id="removeTmdb" hidden')
