@@ -13,7 +13,7 @@ import {configureHTML,configureScript} from './configure.mjs';
 // install link. The server keeps an encryption secret and nothing account-specific.
 
 const ROOT=fileURLToPath(new URL('../',import.meta.url));
-const SOURCE_ARCHIVE_URL='https://github.com/Uskhorm/torbox-direct/archive/refs/heads/main.zip';
+const SOURCE_ARCHIVE_URL=process.env.VERCEL_GIT_COMMIT_SHA ? `https://github.com/jjbell150/torbox-direct/archive/${process.env.VERCEL_GIT_COMMIT_SHA}.zip` : 'https://github.com/jjbell150/torbox-direct/archive/refs/heads/main.zip';
 const MAX_ENGINES=64;
 const MAX_BODY=8192;
 const CONFIGURE_LIMIT=10,CONFIGURE_WINDOW_MS=10*60000;

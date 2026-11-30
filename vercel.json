@@ -2,7 +2,7 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
   "regions": [
-    "lhr1"
+    "syd1"
   ],
   "functions": {
     "api/addon.mjs": {
@@ -16,7 +16,7 @@
       "destination": "/api/addon?__route=$1"
     }
   ],
-  "buildCommand": "",
+  "buildCommand": "npm test && npm run prepare:hosted",
   "outputDirectory": "public",
   "installCommand": "npm ci --omit=dev --ignore-scripts"
 }
