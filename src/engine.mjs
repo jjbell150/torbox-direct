@@ -34,12 +34,12 @@ const sharedParseCandidate=memoizeParser(parseTorrentTitle,{maxEntries:40000,max
 export class DirectEngine {
   // libraryIndex holds this account's own TorBox items. Hosted mode gives every
   // configuration its own, so one account's library never reaches another's results.
-  constructor({index,libraryIndex=index,torbox,userData,signingKey,fetchImpl=fetch,tmdbKey,sources,onSearch}) {
+  constructor({index,libraryIndex=index,torbox,userData,signingKey,fetchImpl=fetch,tmdbKey,sources,onSearch,responseCacheWeight=24*1024*1024}) {
     this.index=index;this.libraryIndex=libraryIndex;this.torbox=torbox;this.userData=userData;this.signingKey=signingKey;
     this.catalog=new Catalog(index,{fetchImpl,tmdbKey});
     this.seed=sources?.seed||new MetadataSeed(index,{fetchImpl});
     this.discovery=sources?.discovery||new HashDiscovery(index,{fetchImpl});
-    this.cache=new BoundedCache({maxEntries:256,maxWeight:24*1024*1024});this.inflight=new Map();
+    this.cache=new BoundedCache({maxEntries:256,maxWeight:responseCacheWeight});this.inflight=new Map();
     // Private, bounded, instance-local playback-selection hints; no persistent watch log.
     this.history=new BoundedCache({maxEntries:128,maxWeight:256*1024});
     // Release-name parses are pure and account-independent, so every engine shares them.
