@@ -56,3 +56,12 @@ test('preferences are validated and encrypted, preserving account signing identi
  assert.equal(cipher.accountId(a),cipher.accountId(b));
  for(const v of [{bandwidthMbps:-1},{bandwidthMbps:'100'},{bandwidthMbps:10001},{languageMode:'bogus'},{hardBandwidthCap:'true'}])assert.throws(()=>validateConfiguration({apiKey:key,...v}),{code:'INVALID_PREFERENCES'});
 });
+
+test('resolution stays descending across audio tiers, bandwidth and IMAX preferences',()=>{
+ const make=(resolution,tag,size=15e9)=>{const name=file(tag).replace('1080p',resolution);return stream(name,name,size);};
+ const rows=[make('720p','English.IMAX'),make('1080p','English'),make('2160p','',80e9),make('1080p',''),make('2160p','English',15e9),make('480p','English')];
+ const ordered=filterAndSort(rows,prefs,meta,req);
+ assert.deepEqual(ordered.map(s=>s.parsedFile.resolution),['2160p','2160p','1080p','1080p','720p','480p']);
+ assert.deepEqual(ordered.map(s=>s.audioRank),[0,2,0,2,0,0]);
+ assert.equal(filterAndSort(rows,{...prefs,hardBandwidthCap:true},meta,req).some(s=>s.overBudget),false);
+});
