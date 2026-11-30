@@ -109,6 +109,10 @@ test('hosted addon: blank page, per-account encrypted links, isolated libraries,
     assert.ok(streamsA2.every(s=>s.url.startsWith(linkA2.replace('/manifest.json','')+'/play/')),'regenerated links never reuse another install URL from the response cache');
     const played=await fetch(baseA+'/play/'+tokenA,{redirect:'manual'});
     assert.equal(played.status,307);assert.match(played.headers.get('location'),/^https:\/\/nexus-test\.neur\.tb-cdn\.st\//);
+    const beforeWarmProbe=calls.length;
+    const warmProbe=await fetch(baseA+'/play/'+tokenA,{method:'HEAD',redirect:'manual'});
+    assert.equal(warmProbe.status,307);assert.equal(warmProbe.headers.get('location'),played.headers.get('location'));
+    assert.equal(calls.length,beforeWarmProbe,'warm HEAD must perform no upstream work');
     const beforeRepeat=calls.length;
     const repeat=await fetch(baseA+'/play/'+tokenA,{redirect:'manual'});
     assert.equal(repeat.status,307);assert.equal(repeat.headers.get('location'),cdn);
