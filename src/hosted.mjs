@@ -72,8 +72,23 @@ export function createHostedHandler({secret=process.env.TORBOX_DIRECT_SECRET,pub
   };
   // Best-effort per-instance throttle for link generation (each attempt calls TorBox).
   const attempts=new Map();
+  const searchLimits=new Map();
+  const acquireSearch=config=>{
+    // The same TorBox account shares its budget across all configuration profiles.
+    const id=cipher.accountId({...config,tmdbKey:undefined}),now=Date.now();
+    let state=searchLimits.get(id);
+    if(!state){
+      if(searchLimits.size>=2048){for(const [key,entry] of searchLimits)if(!entry.active&&now-entry.started>=60000)searchLimits.delete(key);}
+      if(searchLimits.size>=2048)throw new ConfigurationError('ADDON_BUSY','Try again shortly.',503);
+      state={started:now,count:0,active:0};searchLimits.set(id,state);
+    }
+    if(now-state.started>=60000){state.started=now;state.count=0;}
+    if(state.count>=120||state.active>=12)throw new ConfigurationError('SEARCH_RATE_LIMITED','Too many simultaneous or recent searches. Try again shortly.',429);
+    state.count++;state.active++;
+    return ()=>{state.active--;};
+  };
   const throttled=req=>{
-    const ip=String(req.headers['x-real-ip']||req.headers['x-forwarded-for']||req.socket?.remoteAddress||'').split(',')[0].trim();
+    const ip=process.env.VERCEL==='1'?(requestViewerIp(req)||'unknown'):String(req.socket?.remoteAddress||'unknown');
     const now=Date.now(),window=attempts.get(ip)?.filter(t=>now-t<CONFIGURE_WINDOW_MS)||[];
     const limited=window.length>=CONFIGURE_LIMIT;
     if(!limited)window.push(now);attempts.set(ip,window);
@@ -99,8 +114,8 @@ export function createHostedHandler({secret=process.env.TORBOX_DIRECT_SECRET,pub
   };
   const baseUrl=req=>{
     if(publicBaseUrl)return publicBaseUrl.replace(/\/+$/,'');
-    const proto=String(req.headers['x-forwarded-proto']||(req.socket?.encrypted?'https':'http')).split(',')[0].trim();
-    const host=String(req.headers['x-forwarded-host']||req.headers.host||'').split(',')[0].trim();
+    const proto=process.env.VERCEL==='1'||req.socket?.encrypted?'https':'http';
+    const host=String(req.headers.host||'').trim();
     if(!/^[A-Za-z0-9.-]+(:\d{1,5})?$/.test(host)||!/^https?$/.test(proto))throw new ConfigurationError('BAD_HOST','Unknown host.',400);
     return `${proto}://${host}`;
   };
@@ -178,7 +193,11 @@ export function createHostedHandler({secret=process.env.TORBOX_DIRECT_SECRET,pub
       if(rest==='manifest.json')return send(200,manifest(config,baseUrl(req)),addonHeaders);
       const stream=rest.match(/^stream\/(movie|series|anime)\/([^/]+)\.json$/);
       if(stream) {
-        const engine=engineFor(config);engine.activeRequests=(engine.activeRequests||0)+1;
+        if(req.method==='HEAD')return send(204,{},addonHeaders);
+        const releaseSearch=acquireSearch(config);
+        let engine;
+        try{engine=engineFor(config);}catch(error){releaseSearch();throw error;}
+        engine.activeRequests=(engine.activeRequests||0)+1;
         try {
           const result=await engine.search(stream[1],decodeURIComponent(stream[2]),`${baseUrl(req)}/${token}`);
           console.log(JSON.stringify({event:'search',type:stream[1],...result.metrics}));
@@ -188,7 +207,7 @@ export function createHostedHandler({secret=process.env.TORBOX_DIRECT_SECRET,pub
           // An unsupported ID is a normal "no streams" answer, not an addon failure.
           if(error.code==='UNSUPPORTED_ID')return send(200,{streams:[]},addonHeaders);
           return send(error.status||502,{streams:[],error:{code:error.code||'REQUEST_FAILED',message:error.code?error.message:'Request failed'}},addonHeaders);
-        }finally{engine.activeRequests--;}
+        }finally{engine.activeRequests--;releaseSearch();}
       }
       const play=rest.match(/^play\/([A-Za-z0-9_.-]+)$/);
       if(play&&(req.method==='GET'||req.method==='HEAD')) {
@@ -205,7 +224,7 @@ export function createHostedHandler({secret=process.env.TORBOX_DIRECT_SECRET,pub
     } catch(error) {
       const status=error.status||(error instanceof ConfigurationError?400:502);
       if(!(error instanceof ConfigurationError))console.log(JSON.stringify({event:'error',code:error.code||'INTERNAL_ERROR'}));
-      return send(status,{error:{code:error.code||'REQUEST_FAILED',message:error.code?error.message:'Request failed'}},{'Access-Control-Allow-Origin':'*'});
+      return send(status,{error:{code:error.code||'REQUEST_FAILED',message:error.code?error.message:'Request failed'}},{'Access-Control-Allow-Origin':'*',...(status===429?{'Retry-After':'60'}:{})});
     }
   };
 }
