@@ -144,13 +144,19 @@ export class DirectEngine {
     }
     const ranked=filterAndSort(matched,this.userData,meta,request);
     // Deduplicate the actual selected file, preserving distinct remuxes/editions.
-    const seen=new Set();
+    const seen=new Map(),copies=new Map();
     const unique=ranked.filter(s=>{
       const hash=videoHash(s._file);
       // OpenSubtitles hashes are not cryptographic. Combine with size and
       // technical profile before collapsing copies; otherwise keep both.
       const key=hash?JSON.stringify(['video',hash,s.size,{...continuityProfile(s),hash:undefined}]):`${s._release.hash}:${s._file.id}`;
-      if(seen.has(key))return false;seen.add(key);return true;
+      if(seen.has(key)){
+        const primary=seen.get(key);
+        // Retain only byte-size and video-hash matched copies for pre-redirect recovery.
+        if(hash&&primary._release.hash!==s._release.hash){const list=copies.get(primary)||[];if(list.length<2&&!list.some(x=>x._release.hash===s._release.hash)){list.push(s);copies.set(primary,list);}}
+        return false;
+      }
+      seen.set(key,s);return true;
     });
     const series=request.type==='series'&&Number.isInteger(request.season)&&Number.isInteger(request.episode)?
       {id:meta.imdb||request.id,season:request.season,episode:request.episode,previousSeasonLast:meta.seasonEpisodes?.[request.season-1]}:null;
@@ -164,7 +170,9 @@ export class DirectEngine {
       // only match within the same pack and identical technical profile.
       const family=continuityFamily(profile)||JSON.stringify([profile.hash,profile.resolution,profile.quality,profile.encode,profile.visual,profile.audio,profile.channels,profile.languages]);
       const bingeGroup=series?'torbox-direct|'+createHmac('sha256',this.signingKey).update(JSON.stringify([series.id,family])).digest('base64url'):undefined;
-      const token=this.sign({h:s._release.hash,f:s._file.id,n:s._file.short_name||s._file.name,p:s._file.name,...(videoHash(s._file)?{v:videoHash(s._file)}:{}),s:s._file.size,exp:Date.now()+24*3600000,...(series?{continuity:{id:series.id,season:series.season,episode:series.episode,profile}}:{})});
+      const identity=entry=>({h:entry._release.hash,f:entry._file.id,n:entry._file.short_name||entry._file.name,p:entry._file.name,...(videoHash(entry._file)?{v:videoHash(entry._file)}:{}),s:entry._file.size});
+      const alternatives=(copies.get(s)||[]).map(identity);
+      const token=this.sign({...identity(s),...(alternatives.length?{alternatives}:{}),exp:Date.now()+24*3600000,...(series?{continuity:{id:series.id,season:series.season,episode:series.episode,profile}}:{})});
       return {...rendered,url:publicBase+'/play/'+token,behaviorHints:{filename:s.filename,videoSize:s.size,...(videoHash(s._file)?{videoHash:videoHash(s._file)}:{}),folderSize:s.folderSize,service:'torbox',cached:true,notWebReady:!/^.*\.mp4$/i.test(s.filename)||/hevc|h\.?265|av1/i.test(s.parsedFile.encode||'')||s.parsedFile.visualTags.some(t=>/DV|HDR/.test(t)),...(bingeGroup?{bingeGroup}:{})}};
     });
     const value={streams,choices,series,metrics:{totalMs:Math.round(performance.now()-start),catalogMs:Math.round(catalogMs),indexMs:Math.round(indexMs),torboxMs:Math.round(torboxMs),cache:source,hashIndex:discovery.status==='fulfilled'?discovery.value.source:'unavailable',partial,candidates:rows.length,cached:cached.size,matched:matched.length,returned:streams.length}};
@@ -199,12 +207,26 @@ export class DirectEngine {
   }
   async playback(token,options={}) {
     const p=this.verify(token);
-    const target=await this.torbox.playback(p.h,{id:p.f,short_name:p.n,name:p.p,size:p.s,opensubtitles_hash:p.v},options);
+    const resolve=entry=>this.torbox.playback(entry.h,{id:entry.f,short_name:entry.n,name:entry.p,size:entry.s,opensubtitles_hash:entry.v},options);
+    let target,used=p;
+    try{target=await resolve(p);}
+    catch(error){
+      // Never switch to a different edition or encoding, or retry account-wide
+      // failures. Only use signed copies of the same identified video.
+      const recoverable=e=>['NO_LONGER_CACHED','FILE_NOT_FOUND','ITEM_NOT_FOUND','LINK_OFFLINE','NOT_READY','TORBOX_ITEM_MISMATCH'].includes(e?.code);
+      if(!recoverable(error)||!p.v||!Array.isArray(p.alternatives))throw error;
+      for(const entry of p.alternatives.slice(0,2)){
+        if(entry.v!==p.v||entry.s!==p.s||entry.h===p.h)continue;
+        try{target=await resolve(entry);used=entry;break;}
+        catch(next){if(!recoverable(next))throw next;}
+      }
+      if(!target)throw error;
+    }
     // Only a successful playback URL resolution updates continuity. It is not
     // proof of playback completion, and HEAD probes never call this method.
     const c=p.continuity;
     if(c&&typeof c.id==='string'&&Number.isInteger(c.season)&&Number.isInteger(c.episode)&&c.profile?.hash===p.h)
-      this.history.set(c.id+':'+c.season+':'+c.episode,c.profile,{ttl:48*3600000,weight:512+JSON.stringify(c.profile).length*2});
-    return target;
+      this.history.set(c.id+':'+c.season+':'+c.episode,{...c.profile,hash:used.h},{ttl:48*3600000,weight:512+JSON.stringify(c.profile).length*2});
+    return used===p?target:{...target,failover:true};
   }
 }
