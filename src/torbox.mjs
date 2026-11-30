@@ -282,27 +282,42 @@ export class TorBox {
   }
 }
 
-export function selectFile(files, { season, episode, title, anime, absoluteEpisode, folderName,parse=parseTorrentTitle } = {}) {
-  const videos = files.filter(f => Number.isInteger(f.id) && /\.(mkv|mp4|m4v|avi|webm|mov|m2ts|ts)$/i.test(f.name || '') && !/(?:^|[ /\\._-])(sample|trailer|featurette)(?:[ /\\._-]|$)/i.test(f.name));
+export function selectFile(files, { season, episode, title, anime, absoluteEpisode, airDate, folderName,parse=parseTorrentTitle } = {}) {
+  const videos = files.filter(f => Number.isInteger(f.id) && /\.(mkv|mp4|m4v|avi|webm|mov|m2ts|ts)$/i.test(f.name || f.short_name || '') && !/(?:^|[ /\\._-])(sample|trailer|featurette)(?:[ /\\._-]|$)/i.test(f.name || f.short_name || ''));
   if (season !== undefined && episode !== undefined) {
-    const matched = videos.filter(f => {
-      const name = f.name || '';
-      const explicit = [...name.matchAll(/S(\d{1,2})E(\d{1,3})(?!\d)/gi)];
-      if (explicit.length) return explicit.some(m => Number(m[1]) === season && Number(m[2]) === episode);
-      const alternate = name.match(/(?:^|[^\d])(\d{1,2})x(\d{2,3})(?!\d)/i);
-      if(alternate)return Number(alternate[1])===season&&Number(alternate[2])===episode;
-      if(!anime||!Number.isInteger(absoluteEpisode))return false;
-      const parsed=parse((f.short_name||name).split(/[\\/]/).pop());
-      const folder=parse(folderName||'');
-      if(folder.seasons?.length&&!folder.seasons.includes(season))return false;
-      const target=folder.seasons?.length?episode:absoluteEpisode;
-      return !parsed.seasons?.length&&parsed.episodes?.length===1&&parsed.episodes[0]===target;
-    });
-    return matched.sort((a,b) => b.size - a.size)[0] || null;
+    const folder=parse(folderName||'');
+    const score=f=>{
+      const name=f.short_name||f.name||'';
+      const full=f.name||name;
+      const parsed=parse(name.split(/[\\/]/).pop());
+      const explicit=[...full.matchAll(/S(\d{1,2})E(\d{1,3})(?!\d)/gi)];
+      if(explicit.length){
+        if(explicit.some(m=>Number(m[1])===season&&Number(m[2])===episode))return 100;
+        if(parsed.seasons?.includes(season)&&parsed.episodes?.includes(episode))return 60;
+        return 0;
+      }
+      const alternate=full.match(/(?:^|[^\d])(\d{1,2})x(\d{2,3})(?!\d)/i);
+      if(alternate)return Number(alternate[1])===season&&Number(alternate[2])===episode?100:0;
+      const date=full.match(/(?:^|\D)((?:19|20)\d{2})[._ -](\d{2})[._ -](\d{2})(?!\d)/);
+      if(date&&airDate)return date.slice(1).join('-')===airDate?95:0;
+      if(parsed.seasons?.length){
+        if(!parsed.seasons.includes(season))return 0;
+        return parsed.episodes?.includes(episode)?(parsed.episodes.length===1?90:60):0;
+      }
+      if(folder.seasons?.length&&!folder.seasons.includes(season))return 0;
+      if(parsed.episodes?.length===1){
+        if(folder.seasons?.length===1&&parsed.episodes[0]===episode)return 80;
+        if(anime&&Number.isInteger(absoluteEpisode)&&parsed.episodes[0]===absoluteEpisode)return 75;
+      }
+      // A single video with a verified episode-labelled release may have an opaque filename.
+      if(videos.length===1&&folder.seasons?.length===1&&folder.seasons[0]===season&&folder.episodes?.length===1&&folder.episodes[0]===episode&&!parsed.episodes?.length)return 40;
+      return 0;
+    };
+    return videos.map(file=>({file,score:score(file)})).filter(x=>x.score>0).sort((a,b)=>b.score-a.score||b.file.size-a.file.size)[0]?.file||null;
   }
   if(videos.length>1&&title){
-    const specific=videos.filter(f=>normaliseTitle(parse(f.short_name||f.name.split(/[\\/]/).pop()).title||'')===normaliseTitle(title));
+    const specific=videos.filter(f=>normaliseTitle(parse(f.short_name||(f.name||'').split(/[\\/]/).pop()).title||'')===normaliseTitle(title));
     return specific.sort((a,b)=>b.size-a.size)[0]||null;
   }
-  return videos.sort((a,b) => b.size - a.size)[0] || null;
+  return videos.sort((a,b)=>b.size-a.size)[0]||null;
 }
