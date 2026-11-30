@@ -203,3 +203,11 @@ test('library pagination rejects repeated pages instead of looping forever',asyn
  let requests=0;const api=new TorBox({apiKey:'fixture',fetchImpl:async()=>{requests++;return success(page);}});
  await assert.rejects(api.listOwned(),{code:'TORBOX_INVALID_LIST'});assert.equal(requests,2);
 });
+
+test('file selection recognizes episode air dates and season context without wrong-episode fallback',()=>{
+ const files=[{id:0,name:'Show.2026.11.28.mkv',size:900},{id:1,name:'Show.2026.11.29.mkv',size:100}];
+ assert.equal(selectFile(files,{season:2,episode:9,airDate:'2026-11-29'}).id,1);
+ assert.equal(selectFile(files,{season:2,episode:9,airDate:'2026-11-30'}),null);
+ assert.equal(selectFile([{id:0,name:'opaque.mkv',size:100}],{season:2,episode:9,folderName:'Show.S02E09.1080p'}).id,0);
+ assert.equal(selectFile([{id:0,name:'Show.S02E08.mkv',size:100}],{season:2,episode:9,folderName:'Show.S02E09.1080p'}),null);
+});
