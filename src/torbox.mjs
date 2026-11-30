@@ -1,4 +1,5 @@
 import {parseTorrentTitle} from '@viren070/parse-torrent-title';
+import {isIP} from 'node:net';
 import {BoundedCache} from './cache.mjs';
 import {normaliseTitle} from '../vendor/aiostreams-parser.mjs';
 const HASH = /^[a-f0-9]{40}$/i;
@@ -9,6 +10,31 @@ const torrentFiles=new BoundedCache({maxEntries:20000,maxWeight:64*1024*1024});
 const FILE_LIST_TTL_MS=24*3600000;
 const fileListWeight=item=>512+(item.files||[]).reduce((sum,file)=>sum+256+2*((file.name||'').length+(file.short_name||'').length),0);
 
+// Only a trusted host adapter may supply forwarded IPs. Do not send local addresses.
+export function viewerIp(value) {
+  let ip=typeof value==='string'?value.trim():'';
+  if(ip.startsWith('::ffff:'))ip=ip.slice(7);
+  if(!isIP(ip)||/^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|0\.|100\.(6[4-9]|[789]\d|1[01]\d|12[0-7])\.|::1$|::$|f[cd]|fe[89ab])/i.test(ip))return undefined;
+  return ip;
+}
+export function requestViewerIp(req) {
+  return viewerIp(process.env.VERCEL==='1' ? String(req.headers['x-vercel-forwarded-for']||req.headers['x-real-ip']||'').trim() : req.socket?.remoteAddress);
+}
+const ready=item=>item?.download_finished!==false&&item?.download_present!==false;
+const normalizeName=value=>String(value||'').normalize('NFC').replace(/\\/g,'/').toLowerCase();
+function matchingFile(item,chosen) {
+  const files=(item.files||[]).filter(f=>Number.isInteger(f.id)&&Number(f.size)===Number(chosen.size));
+  const names=[chosen.short_name,chosen.name].filter(Boolean).map(normalizeName);
+  const exact=files.filter(f=>[f.short_name,f.name].filter(Boolean).map(normalizeName).some(n=>names.includes(n)));
+  if(exact.length===1)return exact[0];
+  if(exact.length>1)return exact.find(f=>f.id===chosen.id);
+  const basename=n=>n.split('/').pop();
+  const same=files.filter(f=>[f.short_name,f.name].filter(Boolean).map(normalizeName).some(n=>names.some(m=>basename(n)===basename(m))));
+  return same.length===1?same[0]:undefined;
+}
+const authCodes=new Set(['BAD_TOKEN','AUTH_ERROR','NO_AUTH','OAUTH_VERIFICATION_ERROR']);
+const recoverCodes=new Set(['ITEM_NOT_FOUND','FILE_NOT_FOUND','TORBOX_ITEM_MISMATCH','LINK_OFFLINE']);
+const suppressCodes=new Set(['NO_LONGER_CACHED','FILE_NOT_FOUND','TORBOX_ITEM_MISMATCH','ITEM_NOT_FOUND','LINK_OFFLINE','NOT_READY']);
 export class TorBoxError extends Error {
   constructor(code, message, status = 502) {
     super(message);
@@ -29,6 +55,10 @@ export class TorBox {
     this.availability=new BoundedCache({maxEntries:2048,maxWeight:3*1024*1024});
     this.negativeAvailability=new BoundedCache({maxEntries:8192,maxWeight:512*1024});
     this.availabilityPending=new Map();
+    this.playLinks=new BoundedCache({maxEntries:128,maxWeight:512*1024});
+    this.playFailures=new BoundedCache({maxEntries:128,maxWeight:64*1024});
+    this.playPending=new Map();
+    this.ownedPending=new Map();
   }
 
   async request(path, { method = 'GET', body, query = {}, timeoutMs = 30000 } = {}) {
@@ -48,11 +78,12 @@ export class TorBox {
     }
     let data;
     try { data = await response.json(); } catch {
-      throw new TorBoxError('TORBOX_INVALID_RESPONSE', 'TorBox returned a non-JSON response');
+      throw new TorBoxError(response.status===429?'RATE_LIMIT_EXCEEDED':'TORBOX_INVALID_RESPONSE', 'TorBox returned a non-JSON response', response.status===429?429:502);
     }
-    if (!response.ok || data.success !== true) {
-      const code = typeof data.error === 'string' && /^[A-Z0-9_]+$/.test(data.error) ? data.error : 'TORBOX_ERROR';
-      throw new TorBoxError(code, `TorBox rejected the request (${code})`, response.status === 429 ? 429 : 502);
+    if (!response.ok || data?.success !== true) {
+      const code = typeof data?.error === 'string' && /^[A-Z0-9_]+$/.test(data.error) ? data.error : response.status===429?'RATE_LIMIT_EXCEEDED':'TORBOX_ERROR';
+      const status=authCodes.has(code)||response.status===401?401:response.status===429||code==='RATE_LIMIT_EXCEEDED'?429:response.status===403?403:response.status===404?404:502;
+      throw new TorBoxError(code, `TorBox rejected the request (${code})`, status);
     }
     return data.data;
   }
@@ -77,10 +108,10 @@ export class TorBox {
           if(item){this.availability.set(hash,item,{ttl:45000,weight});this.negativeAvailability.delete(hash);}
           else{this.availability.delete(hash);this.negativeAvailability.set(hash,null,{ttl:8000,weight});}
         }
-        return found;
+        return {found,checked};
       });
       for(const hash of missing){
-        const pending=batch.then(result=>result.get(hash));
+        const pending=batch.then(({found,checked})=>{if(!checked.has(hash))throw new TorBoxError('CACHE_CHECK_INCOMPLETE','TorBox did not check this release',503);return found.get(hash);});
         if(!fresh){
           this.availabilityPending.set(hash,pending);
           const clear=()=>{if(this.availabilityPending.get(hash)===pending)this.availabilityPending.delete(hash);};
@@ -93,7 +124,7 @@ export class TorBox {
     let failure,succeeded=hashes.length-waiting.length;
     for(const result of results){
       if(result.status==='fulfilled'){succeeded++;if(result.value.item)found.set(result.value.hash,result.value.item);}
-      else{if(['BAD_TOKEN','AUTH_ERROR','NO_AUTH'].includes(result.reason.code))throw result.reason;failure=result.reason;}
+      else{if(authCodes.has(result.reason.code)||result.reason.status===401)throw result.reason;failure=result.reason;}
     }
     if(failure&&!succeeded)throw failure;
     return found;
@@ -114,13 +145,15 @@ export class TorBox {
       const results=await Promise.allSettled(chunks.slice(offset,offset+2).map(async({hashes:chunk,listFiles})=>({chunk,listFiles,data:await this.request('/torrents/checkcached',{method:'POST',body:{hashes:chunk},query:{format:'object',list_files:listFiles},timeoutMs:12000})})));
       for(const result of results){
         if(result.status==='rejected'){
-          if(['BAD_TOKEN','AUTH_ERROR','NO_AUTH'].includes(result.reason.code))throw result.reason;
+          if(authCodes.has(result.reason.code)||result.reason.status===401)throw result.reason;
           failure=result.reason;continue;
         }
-        succeeded++;const {chunk,listFiles,data}=result.value;for(const hash of chunk)checked.add(hash);
+        const {chunk,listFiles,data}=result.value;
+        if(!data||typeof data!=='object'||Array.isArray(data)){failure=new TorBoxError('TORBOX_INVALID_RESPONSE','Invalid cache response');continue;}
+        succeeded++;for(const hash of chunk)checked.add(hash);
         const requested=new Set(chunk);
         for (const [key, item] of Object.entries(data || {})) {
-          const hash = (item?.hash || key).toLowerCase();
+          const hash = String(item?.hash || key).toLowerCase();
           if (!requested.has(hash) || !item || typeof item !== 'object') continue;
           if (listFiles) {
             if (Array.isArray(item.files) && item.files.length) {found.set(hash, item);torrentFiles.set(hash,item,{ttl:FILE_LIST_TTL_MS,weight:fileListWeight(item)});}
@@ -136,31 +169,40 @@ export class TorBox {
 
   async listOwned({ fresh = false } = {}) {
     if (!fresh && this.owned && Date.now() - this.ownedAt < 60000) return this.owned;
-    const items = [];
-    for (let offset = 0; ; offset += 1000) {
+    const pending=this.ownedPending.get(fresh);
+    if(pending)return pending;
+    const load=this._listOwned(fresh).finally(()=>this.ownedPending.delete(fresh));
+    this.ownedPending.set(fresh,load);return load;
+  }
+  async _listOwned(fresh) {
+    const items = [],seen=new Set();
+    for (let offset = 0; offset < 20000; offset += 1000) {
       const page = await this.request('/torrents/mylist', { query: { limit: 1000, offset, bypass_cache: fresh } });
       if (!Array.isArray(page)) throw new TorBoxError('TORBOX_INVALID_LIST', 'TorBox returned an invalid account list');
-      items.push(...page);
+      const before=items.length;
+      for(const item of page){if(seen.has(item.id))continue;seen.add(item.id);items.push(item);}
       if (page.length < 1000) break;
+      if(offset===19000)throw new TorBoxError('LIBRARY_LIMIT','Account library exceeds safe pagination limit',503);
+      if(items.length===before)throw new TorBoxError('TORBOX_INVALID_LIST','TorBox repeated an account page');
     }
     this.owned = items;
     this.ownedAt = Date.now();
     return items;
   }
 
-  async ensureOwned(hash) {
+  async ensureOwned(hash,{fresh=false}={}) {
     if (!HASH.test(hash)) throw new TorBoxError('BAD_HASH', 'Invalid torrent hash', 400);
     hash = hash.toLowerCase();
     if (this.inflight.has(hash)) return this.inflight.get(hash);
-    const pending = this._ensureOwned(hash).finally(() => this.inflight.delete(hash));
+    const pending = this._ensureOwned(hash,fresh).finally(() => this.inflight.delete(hash));
     this.inflight.set(hash, pending);
     return pending;
   }
 
-  async _ensureOwned(hash) {
+  async _ensureOwned(hash,fresh=false) {
     // Recheck at playback time. A stale positive search result must never start a download.
     if (!(await this.checkCached([hash],{fresh:true})).has(hash)) throw new TorBoxError('NO_LONGER_CACHED', 'This release is no longer cached on TorBox', 409);
-    const existing = (await this.listOwned()).find(t => t.hash?.toLowerCase() === hash);
+    const existing = (await this.listOwned({fresh})).find(t => t.hash?.toLowerCase() === hash);
     if (existing) return existing;
     const form = new FormData();
     form.set('magnet', `magnet:?xt=urn:btih:${hash}`);
@@ -177,17 +219,60 @@ export class TorBox {
     }
     const id = result?.torrent_id;
     if (!Number.isInteger(id)) throw new TorBoxError('TORBOX_INVALID_ITEM', 'TorBox did not return an account item ID');
-    const item = await this.request('/torrents/mylist', { query: { id, bypass_cache: true } });
+    const item = await this.getOwned(id,hash);
     if (item?.hash?.toLowerCase() !== hash) throw new TorBoxError('TORBOX_ITEM_MISMATCH', 'TorBox returned a different account item');
     this.owned = null;
     return item;
   }
 
-  async playback(hash, chosenFile) {
-    const item = await this.ensureOwned(hash);
-    const file = (item.files || []).find(f => (f.short_name || f.name) === (chosenFile.short_name || chosenFile.name) && Number(f.size) === Number(chosenFile.size));
-    if (!file || !Number.isInteger(file.id)) throw new TorBoxError('FILE_NOT_FOUND', 'The selected file is no longer in this TorBox item', 409);
-    const link = await this.request('/torrents/requestdl', { query: { token: this.apiKey, torrent_id: item.id, file_id: file.id, redirect: false } });
+  async getOwned(id,hash) {
+    const data=await this.request('/torrents/mylist',{query:{id,bypass_cache:true},timeoutMs:5000});
+    const item=Array.isArray(data)?data.find(t=>t.id===id):data;
+    if(!item)throw new TorBoxError('ITEM_NOT_FOUND','Account item no longer exists',404);
+    if(item.id!==id||item.hash?.toLowerCase()!==hash)throw new TorBoxError('TORBOX_ITEM_MISMATCH','TorBox returned a different account item');
+    return item;
+  }
+  async playback(hash,chosenFile,{clientIp}={}) {
+    hash=String(hash).toLowerCase();
+    if(!HASH.test(hash))throw new TorBoxError('BAD_HASH','Invalid torrent hash',400);
+    const ip=viewerIp(clientIp);
+    const key=JSON.stringify([hash,chosenFile.id,chosenFile.short_name||chosenFile.name,chosenFile.size,ip||'']);
+    const cached=this.playLinks.get(key);if(cached)return cached;
+    const failure=this.playFailures.get(key);if(failure)throw new TorBoxError(failure.code,failure.message,failure.status);
+    const pending=this.playPending.get(key);if(pending)return pending;
+    const task=this._playback(hash,chosenFile,ip).then(target=>{
+      this.playLinks.set(key,target,{ttl:15000,weight:512+target.url.length*2});
+      return target;
+    }).catch(error=>{
+      if(suppressCodes.has(error.code))this.playFailures.set(key,{code:error.code,message:error.message,status:error.status},{ttl:3000,weight:256});
+      throw error;
+    }).finally(()=>this.playPending.delete(key));
+    this.playPending.set(key,task);return task;
+  }
+  async _playback(hash,chosenFile,ip) {
+    for(let attempt=0;attempt<2;attempt++){
+      try{
+        let item=await this.ensureOwned(hash,{fresh:attempt>0});
+        let file=matchingFile(item,chosenFile);
+        if(!ready(item)||!file){
+          // A newly added cached torrent can take a moment to be attached to the account.
+          for(let poll=0;poll<3;poll++){
+            if(poll)await new Promise(resolve=>setTimeout(resolve,250*poll));
+            item=await this.getOwned(item.id,hash);file=matchingFile(item,chosenFile);
+            if(ready(item)&&file)break;
+          }
+        }
+        if(!ready(item))throw new TorBoxError('NOT_READY','TorBox is still preparing this cached file',503);
+        if(!file)throw new TorBoxError('FILE_NOT_FOUND','The selected file is no longer in this TorBox item',409);
+        return await this._playLink(item,file,ip);
+      }catch(error){
+        if(attempt||!recoverCodes.has(error.code))throw error;
+        this.owned=null;
+      }
+    }
+  }
+  async _playLink(item,file,ip) {
+    const link = await this.request('/torrents/requestdl', { query: { token: this.apiKey, torrent_id: item.id, file_id: file.id, zip_link:false, redirect: false, ...(ip?{user_ip:ip}:{}) },timeoutMs:10000 });
     let url;
     try { url = new URL(link); } catch { throw new TorBoxError('BAD_PLAYBACK_LINK', 'TorBox returned an invalid playback link'); }
     // TorBox Hyperdrive uses multiple official CDN domains, not just .st.
