@@ -16,7 +16,8 @@ import {configureHTML,configureScript,renderConfiguration} from './configure.mjs
 
 const ROOT=fileURLToPath(new URL('../',import.meta.url));
 const SOURCE_ARCHIVE_URL=process.env.VERCEL_GIT_COMMIT_SHA ? `https://github.com/jjbell150/torbox-direct/archive/${process.env.VERCEL_GIT_COMMIT_SHA}.zip` : 'https://github.com/jjbell150/torbox-direct/archive/refs/heads/main.zip';
-const MAX_ENGINES=64;
+const MAX_ENGINES=16,MAX_ACTIVE_SEARCHES=24;
+const PUBLIC_INDEX_MAINTENANCE_MS=60000;
 const MAX_BODY=8192;
 const CONFIGURE_LIMIT=10,CONFIGURE_WINDOW_MS=10*60000;
 const TOKEN=/^v1\.[A-Za-z0-9_-]{50,1600}$/;
@@ -76,7 +77,7 @@ export function createHostedHandler({secret=process.env.TORBOX_DIRECT_SECRET,pub
   const attempts=new Map();
   const searchLimits=new Map();
   const diagnosticLimits=new BoundedCache({maxEntries:2048,maxWeight:2048});
-  let activeDiagnostics=0;
+  let activeDiagnostics=0,activeSearches=0,lastMaintenance=0;
   const acquireSearch=config=>{
     // The same TorBox account shares its budget across all configuration profiles.
     const id=cipher.accountId({...config,tmdbKey:undefined}),now=Date.now();
@@ -88,8 +89,14 @@ export function createHostedHandler({secret=process.env.TORBOX_DIRECT_SECRET,pub
     }
     if(now-state.started>=60000){state.started=now;state.count=0;}
     if(state.count>=120||state.active>=12)throw new ConfigurationError('SEARCH_RATE_LIMITED','Too many simultaneous or recent searches. Try again shortly.',429);
-    state.count++;state.active++;
-    return ()=>{state.active--;};
+    if(activeSearches>=MAX_ACTIVE_SEARCHES)throw new ConfigurationError('ADDON_BUSY','Try again shortly.',503);
+    // Maintenance never deletes candidates while an admitted search is using the index.
+    if(!activeSearches&&now-lastMaintenance>=PUBLIC_INDEX_MAINTENANCE_MS){
+      try{index.prunePublic();lastMaintenance=now;}
+      catch{console.log(JSON.stringify({event:'index-maintenance-error'}));}
+    }
+    state.count++;state.active++;activeSearches++;
+    return ()=>{state.active--;activeSearches--;};
   };
   const throttled=req=>{
     const ip=process.env.VERCEL==='1'?(requestViewerIp(req)||'unknown'):String(req.socket?.remoteAddress||'unknown');
@@ -103,6 +110,8 @@ export function createHostedHandler({secret=process.env.TORBOX_DIRECT_SECRET,pub
     const id=cipher.accountId(config),engineId=id+':'+config.languageMode+':'+config.bandwidthMbps+':'+config.hardBandwidthCap+':'+(config.deviceProfile||'auto');
     let engine=engines.get(engineId);
     if(engine){engines.delete(engineId);engines.set(engineId,engine);return engine;}
+    const accountId=cipher.accountId({...config,tmdbKey:undefined});
+    const sharedTorbox=[...engines.values()].find(entry=>entry.torboxAccountId===accountId)?.torbox;
     if(engines.size>=MAX_ENGINES){
       const idle=[...engines].find(([,entry])=>!entry.activeRequests);
       if(!idle)throw new ConfigurationError('ADDON_BUSY','Try again in a moment.',503);
@@ -110,9 +119,10 @@ export function createHostedHandler({secret=process.env.TORBOX_DIRECT_SECRET,pub
     }
     engine=new DirectEngine({
       index,libraryIndex:new ReleaseIndex(),
-      torbox:new TorBox({apiKey:config.apiKey,fetchImpl}),
+      torbox:sharedTorbox||new TorBox({apiKey:config.apiKey,fetchImpl}),responseCacheWeight:8*1024*1024,
       userData:{...preferences,languageMode:config.languageMode,bandwidthMbps:config.bandwidthMbps,hardBandwidthCap:config.hardBandwidthCap,deviceProfile:config.deviceProfile||'auto'},signingKey:cipher.signingKey(id),tmdbKey:config.tmdbKey,fetchImpl,sources,
     });
+    engine.torboxAccountId=accountId;
     engines.set(engineId,engine);
     return engine;
   };
