@@ -5,6 +5,7 @@ import {once} from 'node:events';
 import {randomBytes} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {createHostedHandler} from '../src/hosted.mjs';
+import {configurationCipher} from '../src/configuration.mjs';
 
 const KEY_A='fixture-user-a-key-0123456789';
 const KEY_B='fixture-user-b-key-9876543210';
@@ -125,5 +126,36 @@ test('configuration validates origin, body size, JSON type and bounds repeated a
     assert.equal(calls.length,0,'invalid configuration is rejected before TorBox');
     for(let n=0;n<12;n++)await post('{}');
     assert.equal((await post('{}')).status,429);
+  }finally{server.close();await once(server,'close');}
+});
+
+test('Stremio configure retains both keys and preferences without revealing credentials',async()=>{
+  const secret=randomBytes(32).toString('base64url'),cipher=configurationCipher(secret),calls=[];
+  const server=createServer(createHostedHandler({secret,fetchImpl:upstream(calls)}));
+  server.listen(0,'127.0.0.1');await once(server,'listening');
+  const base=`http://127.0.0.1:${server.address().port}`,tmdbKey='fixture-tmdb-key-0123456789';
+  const original={apiKey:KEY_A,tmdbKey,languageMode:'strict',bandwidthMbps:321,hardBandwidthCap:true};
+  const token=cipher.seal(original),path='/'+token+'/configure';
+  const post=(body,at=path,headers={})=>fetch(base+at,{method:'POST',headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)});
+  const open=async response=>{
+    assert.equal(response.status,200);
+    return cipher.open(new URL((await response.json()).manifestUrl).pathname.split('/')[1]);
+  };
+  try{
+    const page=await fetch(base+path,{redirect:'manual'}),html=await page.text();
+    assert.equal(page.status,200);assert.equal(page.headers.get('cache-control'),'no-store');
+    assert.equal(page.headers.get('referrer-policy'),'no-referrer');
+    assert.match(html,/data-editing="true"/);assert.match(html,/value="strict" selected/);
+    assert.match(html,/type="number" value="321"/);assert.match(html,/name="hardBandwidthCap" checked/);
+    assert.doesNotMatch(html,/name="apiKey"[^>]* required/);
+    assert.ok(!html.includes(KEY_A)&&!html.includes(tmdbKey));
+    assert.deepEqual(await open(await post({apiKey:'',tmdbKey:'',bandwidthMbps:250})),{...original,bandwidthMbps:250});
+    assert.deepEqual(await open(await post({apiKey:KEY_B,clearTmdbKey:true})),{...original,apiKey:KEY_B,tmdbKey:undefined});
+    assert.equal((await post({},path,{Origin:'https://wrong.example'})).status,403);
+    const bad=token.slice(0,-5)+'AAAAA';
+    assert.equal((await fetch(base+'/'+bad+'/configure')).status,404);
+    assert.equal((await post({},'/'+bad+'/configure')).status,404);
+    assert.equal((await post({apiKey:BAD_KEY})).status,400);
+    assert.equal((await post({apiKey:''},'/api/configure')).status,400);
   }finally{server.close();await once(server,'close');}
 });
