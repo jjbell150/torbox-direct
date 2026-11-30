@@ -137,7 +137,7 @@ export class DirectEngine {
     const absoluteEpisode=request.anime&&(request.season===1||previousSeasons.length===request.season-1)?previousSeasons.reduce((sum,[,count])=>sum+count,request.episode):undefined;
     for(const release of rows) {
       const item=cached.get(release.hash);if(!item)continue;
-      const file=selectFile(item.files,{...request,title:meta.title,folderName:release.title,absoluteEpisode,airDate:meta.episodeAirDates?.[request.season+':'+request.episode],parse:this.parseTitle});if(!file)continue;
+      const file=selectFile(item.files,{...request,title:meta.title,aliases:meta.aliases,year:meta.year,folderName:release.title,absoluteEpisode,airDate:meta.episodeAirDates?.[request.season+':'+request.episode],parse:this.parseTitle});if(!file)continue;
       const stream=parsedStream(release,item,file,request,this.parseTitle);
       stream.library=owned.has(release.hash);
       matched.push(stream);
