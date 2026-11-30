@@ -17,9 +17,10 @@ export function validateConfiguration(input) {
   const languageMode=input.languageMode??'balanced';
   const bandwidthMbps=input.bandwidthMbps??100;
   const hardBandwidthCap=input.hardBandwidthCap??false;
-  if(!['balanced','strict','original'].includes(languageMode)||typeof bandwidthMbps!=='number'||!Number.isInteger(bandwidthMbps)||bandwidthMbps<0||bandwidthMbps>10000||typeof hardBandwidthCap!=='boolean')
+  const deviceProfile=input.deviceProfile??'auto';
+  if(!['auto','modern','hdr10','sdr','legacy','web'].includes(deviceProfile)||!['balanced','strict','original'].includes(languageMode)||typeof bandwidthMbps!=='number'||!Number.isInteger(bandwidthMbps)||bandwidthMbps<0||bandwidthMbps>10000||typeof hardBandwidthCap!=='boolean')
     throw new ConfigurationError('INVALID_PREFERENCES','Choose a valid audio mode and connection speed.');
-  return {apiKey:credential(input.apiKey,true),tmdbKey:credential(input.tmdbKey,false),languageMode,bandwidthMbps,hardBandwidthCap};
+  return {apiKey:credential(input.apiKey,true),tmdbKey:credential(input.tmdbKey,false),languageMode,bandwidthMbps,hardBandwidthCap,...(deviceProfile==='auto'?{}:{deviceProfile})};
 }
 
 export function configurationCipher(secret) {
