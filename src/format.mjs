@@ -124,7 +124,7 @@ export function filterAndSort(streams,userData,metadata,request) {
 export function formatter(userData,metadata) {return createFormatter({userData,addonName:userData.addonName,originalLanguage:metadata.originalLanguage,year:metadata.year,primaryTitle:metadata.title});}
 
 // The hosted cards use ordinary text, with friendly details above technical metadata.
-export function compactCard(stream) {
+export function compactCard(stream, recommended=false) {
   const p=stream.parsedFile||{};
   const clean=v=>typeof v==='string'?v.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g,' ').trim():'';
   const known=v=>clean(v)&&!/^unknown$/i.test(clean(v));
@@ -134,7 +134,7 @@ export function compactCard(stream) {
   const resolution=known(p.resolution)?(p.resolution==='2160p'?'4K':clean(p.resolution)):'Video';
   const dv=visual.some(v=>['DV','HDR+DV','DV only'].includes(v));
   const hdr=visual.includes('HDR10+')?'HDR10+':visual.includes('HDR10')?'HDR10':visual.includes('HDR')||visual.includes('HDR+DV')?'HDR':visual.includes('HLG')?'HLG':null;
-  const name=join([resolution,visual.includes('IMAX')?'IMAX':null,dv?'Dolby Vision':null,hdr, ...list(p.editions)]);
+  const name=join([resolution,recommended?'Recommended':null,visual.includes('IMAX')?'IMAX':null,dv?'Dolby Vision':null,hdr, ...list(p.editions)]);
   const languages=list(p.languages).filter(v=>!['Original','Dual Audio','Multi','Dubbed','Ambiguous'].includes(v));
   if(languages.includes('English'))languages.sort((a,b)=>Number(b==='English')-Number(a==='English'));
   const language=languages.length?languages[0]+(languages.length>1?' +'+(languages.length-1):''):stream.audioRank===3?'Multi (unconfirmed)':stream.audioRank===1?'Original audio (labelled)':'Audio language unconfirmed';
@@ -146,4 +146,43 @@ export function compactCard(stream) {
   const audioDetail=[techAudio.join(' / '),channels.join(' / ')].filter(Boolean).join(' ');
   const technical=join([known(p.quality)?clean(p.quality):null,known(p.encode)?clean(p.encode):null,audioDetail,visual.includes('10bit')?'10-bit':null,known(p.releaseGroup)?clean(p.releaseGroup):null]);
   return {name,description:[details,technical].filter(Boolean).join('\n')};
+}
+
+// Pick one practical default independently of the display order. Metadata is
+// inferred from release labels; no playback quality or audio-track guarantees.
+export function recommendStream(streams, userData={}) {
+  if (!streams.length) return null;
+  const speed=Number(userData.bandwidthMbps);
+  const budget=speed>0?speed*.6:Infinity;
+  const resolution=s=>Number(String(s.parsedFile?.resolution).match(/^([0-9]+)p$/)?.[1])||0;
+  const audio=s=>s.audioRank??audioRank(s.parsedFile?.languages,undefined,userData.languageMode||'balanced');
+  const language=s=>{const rank=audio(s);return rank<0?4:rank;};
+  const bandwidth=s=>s.overBudget?2:!Number.isFinite(s.estimatedMbps)&&Number.isFinite(budget)?1:0;
+  const quality={'BluRay REMUX':5,'BluRay':4,'WEB-DL':4,'WEBRip':3,'HDRip':2,'HDTV':2,'DVD REMUX':2,'DVDRip':1};
+  const score=s=>{
+    const p=s.parsedFile||{},v=p.visualTags||[],a=p.audioTags||[],ch=p.audioChannels||[];
+    const px=resolution(s);
+    const efficient=['HEVC','AV1'].includes(p.encode);
+    // Broad, intentionally capped bitrate proxy: diminishing returns, not a
+    // measurement of picture quality. Efficient codecs need less data.
+    const rate=Number(s.estimatedMbps)||0;
+    const target=px>=2160?18:px>=1440?10:px>=1080?5:px>=720?2.5:1.2;
+    const adequacy=Math.min(1,rate*(efficient?1.5:1)/target);
+    const visual=(v.includes('IMAX')?1.5:0)+(v.some(t=>['DV','HDR+DV','HDR10+','HDR10','HDR','HLG'].includes(t))?1.5:0);
+    const sound=(a.includes('Atmos')||a.includes('DTS:X')?1:0)+(ch.some(c=>['5.1','6.1','7.1'].includes(c))?.5:0);
+    const pressure=Number.isFinite(budget)&&rate>0?Math.min(1,rate/budget):0;
+    return (quality[p.quality]||0)*1.3+visual+sound+adequacy*3+(efficient?.4:0)-pressure*1.5;
+  };
+  // Audio confidence takes precedence among viable releases; a known
+  // over-budget release never wins over one that fits. Unknown estimates
+  // are preferred to known over-budget releases, but not measured fits.
+  const compare=(a,b)=>bandwidth(a)-bandwidth(b)||language(a)-language(b)||
+    resolution(b)-resolution(a)||score(b)-score(a)||
+    (bandwidth(a)===2?(a.estimatedMbps??Infinity)-(b.estimatedMbps??Infinity):0);
+  // If nothing fits, minimize estimated load before resolution, after language.
+  const allOver=streams.every(s=>bandwidth(s)===2);
+  return streams.reduce((best,s)=>{
+    const diff=allOver?language(s)-language(best)||(s.estimatedMbps??Infinity)-(best.estimatedMbps??Infinity)||compare(s,best):compare(s,best);
+    return diff<0?s:best;
+  });
 }
