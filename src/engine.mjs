@@ -105,9 +105,11 @@ export class DirectEngine {
     // Deduplicate the actual selected file, preserving distinct remuxes/editions.
     const seen=new Set();
     const unique=ranked.filter(s=>{const key=`${s.filename}:${s.size}`;if(seen.has(key))return false;seen.add(key);return true;});
-    this.onSearch?.({request,metadata:meta,rows,cached,matched,ranked:unique});
     const recommended=recommendStream(unique,this.userData);
-    const streams=unique.map(s=>{
+    // Pin the recommended result, retaining the relative order of every alternative.
+    const ordered=recommended?[recommended,...unique.filter(s=>s!==recommended)]:unique;
+    this.onSearch?.({request,metadata:meta,rows,cached,matched,ranked:ordered});
+    const streams=ordered.map(s=>{
       const rendered=compactCard(s,s===recommended);
       const token=this.sign({h:s._release.hash,f:s._file.id,n:s._file.short_name||s._file.name,s:s._file.size,exp:Date.now()+24*3600000});
       return {...rendered,url:publicBase+'/play/'+token,behaviorHints:{filename:s.filename,videoSize:s.size,folderSize:s.folderSize,service:'torbox',cached:true,notWebReady:!/^.*\.mp4$/i.test(s.filename)||/hevc|h\.?265|av1/i.test(s.parsedFile.encode||'')||s.parsedFile.visualTags.some(t=>/DV|HDR/.test(t)),bingeGroup:`torbox-direct|${s.parsedFile.resolution}|${s.parsedFile.quality}`}};
