@@ -121,3 +121,28 @@ export function filterAndSort(streams,userData,metadata,request) {
 }
 
 export function formatter(userData,metadata) {return createFormatter({userData,addonName:userData.addonName,originalLanguage:metadata.originalLanguage,year:metadata.year,primaryTitle:metadata.title});}
+
+// The hosted cards use ordinary text, with friendly details above technical metadata.
+export function compactCard(stream) {
+  const p=stream.parsedFile||{};
+  const clean=v=>typeof v==='string'?v.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g,' ').trim():'';
+  const known=v=>clean(v)&&!/^unknown$/i.test(clean(v));
+  const list=v=>Array.isArray(v)?[...new Set(v.filter(known).map(clean))]:[];
+  const join=v=>v.filter(Boolean).join(' · ');
+  const visual=list(p.visualTags), audio=list(p.audioTags), channels=list(p.audioChannels);
+  const resolution=known(p.resolution)?(p.resolution==='2160p'?'4K':clean(p.resolution)):'Video';
+  const dv=visual.some(v=>['DV','HDR+DV','DV only'].includes(v));
+  const hdr=visual.includes('HDR10+')?'HDR10+':visual.includes('HDR10')?'HDR10':visual.includes('HDR')||visual.includes('HDR+DV')?'HDR':visual.includes('HLG')?'HLG':null;
+  const name=join([resolution,visual.includes('IMAX')?'IMAX':null,dv?'Dolby Vision':null,hdr, ...list(p.editions)]);
+  const languages=list(p.languages).filter(v=>!['Original','Dual Audio','Multi','Dubbed','Ambiguous'].includes(v));
+  if(languages.includes('English'))languages.sort((a,b)=>Number(b==='English')-Number(a==='English'));
+  const language=languages.length?languages.join(' + '):stream.audioRank===3?'Multiple languages (unconfirmed)':stream.audioRank===1?'Original audio (labelled)':'Audio language unconfirmed';
+  const sound=audio.includes('Atmos')?'Atmos':audio.includes('DTS:X')?'DTS:X':channels.some(c=>['5.1','6.1','7.1'].includes(c))?'Surround':channels.includes('2.0')?'Stereo':null;
+  const size=Number(stream.size);
+  const sizeLabel=Number.isFinite(size)&&size>0?(size>=1e9?Number((size/1e9).toFixed(2))+' GB':size>=1e6?Math.round(size/1e6)+' MB':Math.round(size/1e3)+' KB'):null;
+  const details=join([language,sound,sizeLabel,stream.overBudget?'May buffer':null]);
+  const techAudio=audio.filter(v=>v!=='Atmos'&&v!=='DTS:X').map(v=>v==='DD+'?'EAC3':v==='DD'?'AC3':v);
+  const audioDetail=[techAudio.join(' / '),channels.join(' / ')].filter(Boolean).join(' ');
+  const technical=join([known(p.quality)?clean(p.quality):null,known(p.encode)?clean(p.encode):null,audioDetail,visual.includes('10bit')?'10-bit':null,known(p.releaseGroup)?clean(p.releaseGroup):null]);
+  return {name,description:[details,technical].filter(Boolean).join('\n')};
+}
