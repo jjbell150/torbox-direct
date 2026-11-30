@@ -1,13 +1,13 @@
-import {matchesTitle} from './discovery.mjs';
+import {matchesTitle,mergeReleaseCandidates} from './discovery.mjs';
 // Public release metadata only. TorBox keys are never sent to this host.
 export class MetadataSeed {
   constructor(index,{fetchImpl=fetch,baseUrl='https://zileanfortheweebs.midnightignite.me'}={}) {
     this.index=index;this.fetch=fetchImpl;this.baseUrl=baseUrl;this.inflight=new Map();
   }
   async candidates(request,metadata) {
-    const key=`seed:v5:${request.key}`;
+    const key=`seed:v6:${request.key}`;
     const state=this.index.getMetadata(key);
-    if (state && Date.now()-state.cachedAt<(state.count?86400000:60000)) return {rows:this.index.search(request.key,metadata.title,-1),source:'local-index'};
+    if (state && Date.now()-state.cachedAt<(state.complete===false?5000:state.count?86400000:60000)) return {rows:this.index.search(request.key,metadata.title,-1),source:'local-index',complete:state.complete!==false};
     if (this.inflight.has(key)) return this.inflight.get(key);
     const task=this.load(request,metadata,key).finally(()=>this.inflight.delete(key));this.inflight.set(key,task);return task;
   }
@@ -34,9 +34,10 @@ export class MetadataSeed {
           .map(x=>({hash:x.info_hash.toLowerCase(),title:x.raw_title,size:Number(x.size)||0,media:[request.key],mediaTrusted:x.imdb_id===metadata.imdb}));
       }));rows.push(...pages.filter(x=>x.status==='fulfilled').flatMap(x=>x.value));
     if(!rows.length&&pages.every(x=>x.status==='rejected'))throw Object.assign(new Error('Release index unavailable'),{code:'INDEX_UNAVAILABLE',status:503});
-    const unique=[...new Map(rows.map(x=>[x.hash,x])).values()];
+    const unique=mergeReleaseCandidates(rows);
+    const complete=pages.every(x=>x.status==='fulfilled');
     this.index.import(unique,'zilean-metadata-seed');
-    this.index.setMetadata(key,{count:unique.length});
-    return {rows:unique,source:'metadata-seed'};
+    this.index.setMetadata(key,{count:unique.length,complete});
+    return {rows:unique,source:'metadata-seed',complete};
   }
 }
