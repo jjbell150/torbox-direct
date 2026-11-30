@@ -14,7 +14,7 @@ const shared='b'.repeat(40),ownedByA='c'.repeat(40);
 const file={id:7,name:'Example.2026.IMAX.2160p.BluRay.REMUX.DV.HDR.mkv',short_name:'Example.2026.IMAX.2160p.BluRay.REMUX.DV.HDR.mkv',size:85005579251};
 const fileA={id:9,name:'Example 2026 2160p WEB-DL DV HDR10+ DDP5.1 Atmos.mkv',short_name:'Example 2026 2160p WEB-DL DV HDR10+ DDP5.1 Atmos.mkv',size:30005579251};
 
-function upstream(calls) {
+function upstream(calls, playbackLink=()=> 'https://nexus-test.neur.tb-cdn.st/test-video.mkv') {
   return async(url,options={})=>{
     const u=new URL(url),auth=options.headers?.Authorization;
     calls.push({host:u.hostname,path:u.pathname,auth,method:options.method||'GET',query:u.search});
@@ -34,16 +34,17 @@ function upstream(calls) {
       const mine=auth===`Bearer ${KEY_A}`?[{id:12,hash:ownedByA,name:fileA.name,size:fileA.size,files:[fileA]}]:[];
       return ok(u.searchParams.get('id')?mine[0]:[...mine,{id:11,hash:shared,name:file.name,size:file.size,files:[file]}]);
     }
-    if(u.pathname.endsWith('/requestdl'))return ok('https://nexus-test.neur.tb-cdn.st/test-video.mkv');
+    if(u.pathname.endsWith('/requestdl'))return ok(playbackLink());
     throw new Error('Unexpected TorBox route '+u.pathname);
   };
 }
 
 test('hosted addon: blank page, per-account encrypted links, isolated libraries, no stored key',async()=>{
   const calls=[];
+  let cdn='https://nexus-test.neur.tb-cdn.st/test-video.mkv';
   const userData=JSON.parse(readFileSync(new URL('../deployment/preferences.json',import.meta.url),'utf8'));
   const logs=[];const log=console.log;console.log=(...a)=>logs.push(a.join(' '));
-  const server=createServer(createHostedHandler({secret:randomBytes(32).toString('base64url'),fetchImpl:upstream(calls),userData}));
+  const server=createServer(createHostedHandler({secret:randomBytes(32).toString('base64url'),fetchImpl:upstream(calls,()=>cdn),userData}));
   server.listen(0,'127.0.0.1');await once(server,'listening');
   const base=`http://127.0.0.1:${server.address().port}`;
   const configure=async apiKey=>fetch(base+'/api/configure',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({apiKey})});
@@ -108,6 +109,17 @@ test('hosted addon: blank page, per-account encrypted links, isolated libraries,
     assert.ok(streamsA2.every(s=>s.url.startsWith(linkA2.replace('/manifest.json','')+'/play/')),'regenerated links never reuse another install URL from the response cache');
     const played=await fetch(baseA+'/play/'+tokenA,{redirect:'manual'});
     assert.equal(played.status,307);assert.match(played.headers.get('location'),/^https:\/\/nexus-test\.neur\.tb-cdn\.st\//);
+    // TorBox's CDN selection can return any documented domain.
+    for(const tld of ['app','cx','io','pw','sh','st','to','earth']){
+      cdn='https://store-039.soce.tb-cdn.'+tld+'/test-video.mkv';
+      const result=await fetch(baseA+'/play/'+tokenA,{redirect:'manual'});
+      assert.equal(result.status,307,tld);assert.equal(result.headers.get('location'),cdn);
+    }
+    for(const bad of ['https://tb-cdn.io.evil.example/video','https://evil-tb-cdn.io/video','http://store.tb-cdn.io/video','https://user:pass@store.tb-cdn.io/video','https://store.tb-cdn.io:8443/video','not-a-url']){
+      cdn=bad;
+      const result=await fetch(baseA+'/play/'+tokenA,{redirect:'manual'});
+      assert.equal(result.status,502,bad);assert.equal(result.headers.get('location'),null);
+    }
     assert.equal((await fetch(baseB+'/play/'+tokenA,{redirect:'manual'})).status,403,'a play link only works under its own account');
     assert.ok(!calls.some(c=>c.path.includes('createtorrent')),'library and owned items never trigger an add');
 
