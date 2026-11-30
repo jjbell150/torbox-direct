@@ -8,7 +8,10 @@ import {resolve} from 'node:path';
 
 const root=resolve(import.meta.dirname,'..');
 const archive=resolve(root,'deployment/source.zip');
-if(!existsSync(resolve(root,'.git'))) {
+// A hosted checkout can contain a .git placeholder but no usable repository.
+let hasGit=false;
+try { hasGit=execFileSync('git',['rev-parse','--is-inside-work-tree'],{cwd:root,encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim()==='true'; } catch {}
+if(!hasGit) {
   if(!existsSync(archive)) {
     const sha=process.env.VERCEL_GIT_COMMIT_SHA;
     if(!/^[a-f0-9]{40}$/.test(sha||'')) throw new Error('Missing committed source archive and Git commit SHA.');
