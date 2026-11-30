@@ -174,9 +174,11 @@ export class DirectEngine {
     if(this.libraryAt&&Date.now()-this.libraryAt<60000)return;
     if(this.libraryPending)return this.libraryPending;
     this.libraryPending=this.torbox.listOwned().then(items=>{
-      items=items.filter(isPlayableOwned);
-      this.ownedItems=new Map(items.filter(x=>/^[a-f0-9]{40}$/i.test(x.hash||'')).map(x=>[x.hash.toLowerCase(),x]));
-      this.ownedHashes=new Set(this.ownedItems.keys());
+      items=items.filter(x=>/^[a-f0-9]{40}$/i.test(x.hash||''));
+      this.ownedItems=new Map(items.filter(isPlayableOwned).map(x=>[x.hash.toLowerCase(),x]));
+      // Incomplete account entries remain discovery candidates, but only
+      // finished files bypass the public cache check.
+      this.ownedHashes=new Set(items.map(x=>x.hash.toLowerCase()));
       this.libraryFiles=items.flatMap(item=>(item.files||[]).filter(file=>/\.(mkv|mp4|m4v|avi|webm|mov|m2ts|ts)$/i.test(file.name||'')&&!/(?:^|[ /\\._-])(sample|trailer|featurette)(?:[ /\\._-]|$)/i.test(file.name)).map(file=>{
         const title=(file.short_name||file.name).split(/[\\/]/).pop();
         return {hash:String(item.hash||'').toLowerCase(),title,size:item.size,words:new Set(normalizeTitle(title).split(' '))};
