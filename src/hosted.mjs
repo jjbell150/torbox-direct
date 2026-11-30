@@ -6,7 +6,7 @@ import {TorBox} from './torbox.mjs';
 import {ReleaseIndex} from './index.mjs';
 import {DirectEngine,publicSources} from './engine.mjs';
 import {configurationCipher,ConfigurationError} from './configuration.mjs';
-import {configureHTML,configureScript} from './configure.mjs';
+import {configureHTML,configureScript,renderConfiguration} from './configure.mjs';
 
 // Multi-account hosting, ElfHosted style: the page starts blank, each visitor brings
 // their own TorBox key, and the key only ever lives inside that visitor's encrypted
@@ -119,8 +119,11 @@ export function createHostedHandler({secret=process.env.TORBOX_DIRECT_SECRET,pub
       if(route!==null)url=new URL('/'+route.replace(/^\/+/,''),'http://placeholder.invalid');
       const path=url.pathname;
       const addonHeaders={'Access-Control-Allow-Origin':'*'};
+      const editMatch=path.match(/^\/([^/]+)\/configure$/);
+      const editToken=editMatch&&TOKEN.test(editMatch[1])?editMatch[1]:null;
+      const pageHeaders={'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':PAGE_CSP,'X-Frame-Options':'DENY'};
       if(req.method==='OPTIONS'){res.writeHead(204,{...SECURITY_HEADERS,...addonHeaders,'Access-Control-Allow-Methods':'GET, HEAD, OPTIONS'});res.end();return;}
-      if(req.method==='POST'&&path!=='/api/configure'&&path!=='/configure')return send(405,{error:{code:'METHOD_NOT_ALLOWED'}});
+      if(req.method==='POST'&&path!=='/api/configure'&&path!=='/configure'&&!editToken)return send(405,{error:{code:'METHOD_NOT_ALLOWED'}});
       if(!['GET','HEAD','POST'].includes(req.method))return send(405,{error:{code:'METHOD_NOT_ALLOWED'}});
 
       if(path==='/'&&req.method!=='POST'){res.writeHead(302,{...SECURITY_HEADERS,Location:'/configure'});res.end();return;}
@@ -141,12 +144,18 @@ export function createHostedHandler({secret=process.env.TORBOX_DIRECT_SECRET,pub
         res.end(req.method==='HEAD'?undefined:readFileSync(file));return;
       }
 
-      if((path==='/api/configure'||path==='/configure')&&req.method==='POST') {
+      if((path==='/api/configure'||path==='/configure'||editToken)&&req.method==='POST') {
         if(req.headers.origin&&req.headers.origin!==baseUrl(req))return send(403,{error:{code:'INVALID_ORIGIN',message:'Open the configure page to create your link.'}});
         ready();
         if(throttled(req))throw new ConfigurationError('TOO_MANY_ATTEMPTS','Too many attempts. Wait a few minutes and try again.',429);
         let input;
         try{input=await readJson(req);}catch(error){if(error instanceof ConfigurationError)throw error;throw new ConfigurationError('INVALID_REQUEST','Could not read the form. Try again.');}
+        if(editToken) {
+          const previous=cipher.open(editToken);
+          if(!input||typeof input!=='object'||Array.isArray(input))throw new ConfigurationError('INVALID_REQUEST','Could not read the form. Try again.');
+          if(input.clearTmdbKey!==undefined&&typeof input.clearTmdbKey!=='boolean')throw new ConfigurationError('INVALID_REQUEST','Invalid TMDB key action.');
+          input={...previous,...input,apiKey:input.apiKey===undefined||input.apiKey===''?previous.apiKey:input.apiKey,tmdbKey:input.clearTmdbKey===true?'':input.tmdbKey===undefined||input.tmdbKey===''?previous.tmdbKey:input.tmdbKey};
+        }
         const token=cipher.seal(input);
         const config=cipher.open(token);
         // Prove the key works before handing out a link. The key is not logged or kept.
@@ -156,7 +165,7 @@ export function createHostedHandler({secret=process.env.TORBOX_DIRECT_SECRET,pub
           throw new ConfigurationError('TORBOX_REJECTED_KEY','TorBox did not accept this API key. Check it and try again.');
         }
         console.log(JSON.stringify({event:'configured'}));
-        return send(200,{manifestUrl:`${baseUrl(req)}/${token}/manifest.json`});
+        return send(200,{manifestUrl:`${baseUrl(req)}/${token}/manifest.json`,hasTmdbKey:Boolean(config.tmdbKey)});
       }
 
       const match=path.match(/^\/([^/]+)\/(.+)$/);
@@ -164,7 +173,7 @@ export function createHostedHandler({secret=process.env.TORBOX_DIRECT_SECRET,pub
       ready();
       const [,token,rest]=match;
       const config=cipher.open(token);
-      if(rest==='configure'){res.writeHead(302,{...SECURITY_HEADERS,Location:'/configure'});res.end();return;}
+      if(rest==='configure')return send(200,renderConfiguration(config),pageHeaders);
       if(rest==='manifest.json')return send(200,manifest(config,baseUrl(req)),addonHeaders);
       const stream=rest.match(/^stream\/(movie|series|anime)\/([^/]+)\.json$/);
       if(stream) {
