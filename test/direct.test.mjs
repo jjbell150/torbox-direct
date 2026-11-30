@@ -5,7 +5,7 @@ import {TorBox,selectFile} from '../src/torbox.mjs';
 import {ReleaseIndex} from '../src/index.mjs';
 import {DirectEngine} from '../src/engine.mjs';
 import {parseRequest} from '../src/catalog.mjs';
-import {parsedStream,filterAndSort,formatter,compactCard} from '../src/format.mjs';
+import {parsedStream,filterAndSort,formatter,compactCard,recommendStream} from '../src/format.mjs';
 const hash='a'.repeat(40);
 const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json'}});
 const prefs=JSON.parse(readFileSync(new URL('../deployment/preferences.json',import.meta.url),'utf8'));
@@ -106,4 +106,22 @@ test('compact language labels do not expand with multilingual packs',()=>{
  assert.equal(render(['English','Spanish','Korean']),'English +2 · 582 MB');
  assert.equal(render(['English','English','Original']),'English · 582 MB');
  assert.equal(render(['French','Japanese']),'French +1 · 582 MB');
+});
+
+test('recommendation balances bandwidth, language, resolution and source without changing display order',()=>{
+ const make=(res,rate,over=false,rank=0,quality='WEB-DL',encode='HEVC')=>({estimatedMbps:rate,overBudget:over,audioRank:rank,parsedFile:{resolution:res,quality,encode,languages:rank===0?['English']:['Unknown']}});
+ const huge=make('2160p',80,true),unknown=make('2160p',20,false,2),good=make('1080p',5),low=make('720p',2);
+ const candidates=[huge,unknown,good,low];
+ const prefs={bandwidthMbps:100};
+ const selected=recommendStream(candidates,prefs);
+ assert.equal(selected,good);
+ assert.deepEqual(candidates,[huge,unknown,good,low]);
+ assert.equal(candidates.filter(s=>compactCard(s,s===selected).name.includes('Recommended')).length,1);
+ const tiny=make('1080p',.4,false,0,'Unknown','AVC'),proper=make('1080p',5),bloated=make('1080p',45);
+ assert.equal(recommendStream([tiny,bloated,proper],prefs),proper);
+ const feasible4k=make('2160p',18);
+ assert.equal(recommendStream([good,feasible4k],prefs),feasible4k);
+ assert.equal(recommendStream([huge,make('1080p',65,true)],prefs).estimatedMbps,65);
+ assert.equal(recommendStream([],prefs),null);
+ assert.equal(recommendStream([low],prefs),low);
 });
