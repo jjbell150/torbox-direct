@@ -14,13 +14,28 @@ export function parseRelease(value){
   }
   if(parsed.releaseGroup)attributes=attributes.replace(parsed.releaseGroup,' ');
   attributes=attributes.replace(/[^\p{Script=Latin}\p{N}\p{P}\p{Z}]/gu,' ');
+  // Subtitle language markers are not audio evidence. Conservatively strip
+  // language tokens adjacent to explicit subtitle tags in either direction.
+  const lang='(?:english|eng|en|french|fre|fra|fr|german|ger|deu|de|spanish|spa|es|italian|ita|it|russian|rus|ru|hindi|hin|japanese|jpn|ja|chinese|chi|zho|zh|korean|kor|ko|portuguese|por|pt|arabic|ara|ar|ukrainian|ukr|dutch|dut|nld|nl|polish|pol|pl|turkish|tur|tr|multi)';
+  const sep='[ ._\\-]+';
+  const sub='(?:subtitles?|subs?|srt|softsubs?|hardsubs?|forced[ ._\\-]+subs?)';
+  const ambiguousSubtitles=new RegExp('(?<![a-z0-9])'+lang+sep+sub+sep+lang+'(?![a-z0-9])','gi');
+  const subtitleAmbiguous=ambiguousSubtitles.test(attributes);
+  attributes=attributes.replace(ambiguousSubtitles,' ');
+  const subtitlePatterns=[
+    new RegExp('(?<![a-z0-9])'+lang+sep+sub+'(?![a-z0-9])','gi'),
+    new RegExp('(?<![a-z0-9])'+sub+sep+lang+'(?![a-z0-9])','gi'),
+    /\b(?:vostfr|engsub|engsubs|engsubbed|subbed)\b/gi
+  ];
+  for(const pattern of subtitlePatterns)attributes=attributes.replace(pattern,' ');
+
   // The attribute-only reparse can only narrow languages the full parse found, so
   // skip that second full parse (half the CPU of a search) when it found none.
   const languageFile=parsed.languages?.length?parseFile('Media '+attributes):{languages:[]};
   const countedLanguages=[];
   if(/(?:^|[ ._-])\d+xEng(?:[ ._-]|$)/i.test(attributes))countedLanguages.push('English');
   if(/(?:^|[ ._-])\d+xRus(?:[ ._-]|$)/i.test(attributes))countedLanguages.push('Russian');
-  return {...parsed,languages:[...new Set([...(languageFile.languages||[]),...countedLanguages])]};
+  return {...parsed,languages:[...new Set([...(languageFile.languages||[]),...countedLanguages,...(subtitleAmbiguous?['Ambiguous']:[])])]};
 }
 
 export function parsedStream(release,cached,file,request,parse=parseRelease) {
@@ -32,13 +47,36 @@ export function parsedStream(release,cached,file,request,parse=parseRelease) {
   if(/\b3D\b|\b(?:FULL|HALF)[ ._-]*SBS\b/i.test(fullName)&&!visualTags.includes('3D'))visualTags.push('3D');
   if(/\bupscal(?:ed|e|ing)\b/i.test(fullName.replace(/\bIMAX[ ._-]+Enhanced\b/gi,'IMAX'))&&!visualTags.includes('Upscaled'))visualTags.push('Upscaled');
   if(/\bAI[ ._-]*(?:upscal|enhanc|remaster)/i.test(fullName)&&!visualTags.includes('AI'))visualTags.push('AI');
-  const languages=[...new Set([...(parsed.languages||[]),...(folder.languages||[])])];
+  const concrete=l=>(l||[]).filter(x=>!['Unknown','Original','Dual Audio','Multi','Dubbed'].includes(x));
+  // A specific file's concrete language overrides conflicting folder labels.
+  const fileLanguages=parsed.languages||[],folderLanguages=folder.languages||[];
+  const languages=[...new Set(concrete(fileLanguages).length?fileLanguages: fileLanguages.length?fileLanguages:folderLanguages)];
   return {
     id:`${release.hash}:${file.id}`,type:'debrid',filename,folderName:release.title,size:Number(file.size),folderSize:Number(cached.size)||release.size,
     library:false,service:{id:'torbox',cached:true},addon:{name:'TorBox Direct',preset:{type:'custom'},manifest:{id:'local.torbox.direct'}},torrent:{infoHash:release.hash},
     parsedFile:{...folder,...parsed,title:parsed.title||folder.title,year:parsed.year||folder.year,resolution:parsed.resolution||folder.resolution||'Unknown',quality:parsed.quality||folder.quality||'Unknown',visualTags,audioTags:parsed.audioTags?.length?parsed.audioTags:folder.audioTags||[],audioChannels:parsed.audioChannels?.length?parsed.audioChannels:folder.audioChannels||[],languages:languages.length?languages:['Unknown'],releaseGroup:parsed.releaseGroup||folder.releaseGroup,encode:parsed.encode||folder.encode,seasons:request.season===undefined?[]:[request.season],episodes:request.episode===undefined?[]:[request.episode],editions:[...new Set([...(folder.editions||[]),...(parsed.editions||[])])] },
-    _release:release,_cached:cached,_file:file,_titles:[folder.title,parsed.title].filter(Boolean),
+    _release:release,_cached:cached,_file:file,_titles:[folder.title,parsed.title].filter(Boolean),_fileTitle:parsed.title,_fileYear:parsed.year,
   };
+}
+
+export function audioRank(languages,original,mode='balanced') {
+  const labels=languages||[];
+  const known=labels.filter(x=>!['Unknown','Original','Dual Audio','Multi','Dubbed'].includes(x));
+  if(labels.includes('English'))return 0;
+  if(mode==='strict'||labels.includes('Ambiguous'))return -1;
+  if(mode==='original'&&original&&known.includes(original))return 1;
+  if(known.length||labels.includes('Dubbed'))return -1;
+  const orig=String(original||'').trim().toLowerCase();
+  if(orig&&!['english','en','eng','unknown'].includes(orig)&&mode!=='original')return -1;
+  if(labels.includes('Multi')||labels.includes('Dual Audio'))return 3;
+  return 2;
+}
+
+export function estimatedMbps(size,metadata,request) {
+  const raw=metadata.runtime;
+  let minutes=typeof raw==='number'?raw:Number(String(raw||'').match(/^\s*(\d+(?:\.\d+)?)(?:\s*(?:min|minutes|m))?\s*$/i)?.[1]);
+  if(!Number.isFinite(minutes)||minutes<1||minutes>600)minutes=request.type==='series'?45:120;
+  return Number.isFinite(size)&&size>0?size*8/(minutes*60*1e6):null;
 }
 
 export function filterAndSort(streams,userData,metadata,request) {
@@ -46,6 +84,9 @@ export function filterAndSort(streams,userData,metadata,request) {
   const titleWords=normalize(metadata.title).split(' ');
   streams=streams.filter(s=>{
     const p=s.parsedFile;const combined=normalize(s.folderName+' '+s.filename);
+    // An indexed media ID does not prove the selected file is the right film.
+    if(request.type==='movie'&&s._fileYear&&s._fileTitle&&userData.titleMatching?.enabled
+      && ![metadata.title,...metadata.aliases||[]].some(t=>normaliseTitle(t)===normaliseTitle(s._fileTitle)))return false;
     if(!s._release.mediaMatched){
       if(userData.titleMatching?.enabled&&userData.titleMatching.mode==='exact'){
         const title=normalize(metadata.title);
@@ -62,11 +103,21 @@ export function filterAndSort(streams,userData,metadata,request) {
     if (userData.requiredVisualTags?.length && !userData.requiredVisualTags.some(t=>p.visualTags.includes(t))) return false;
     const required=userData.requiredLanguages||[];
     if(p.languages.includes(metadata.originalLanguage)&&!p.languages.includes('Original'))p.languages=[...p.languages,'Original'];
-    if (required.length && !p.languages.some(l=>required.includes(l))) return false;
+    if(userData.languageMode){
+      s.audioRank=audioRank(p.languages,metadata.originalLanguage,userData.languageMode);
+      if(s.audioRank<0)return false;
+    }else if (required.length && !p.languages.some(l=>required.includes(l))) return false;
+    s.estimatedMbps=estimatedMbps(s.size,metadata,request);
+    const budget=Number(userData.bandwidthMbps)||0;
+    s.overBudget=budget>0&&(s.estimatedMbps===null||s.estimatedMbps>budget*.6);
+    if(userData.hardBandwidthCap&&s.overBudget)return false;
     return true;
   });
   for(const stream of streams)stream.keywordMatched=(userData.preferredKeywords||[]).some(keyword=>(stream.folderName+' '+stream.filename).toLowerCase().includes(keyword.toLowerCase()));
-  return sortNative(streams,{...userData,sortCriteria:{global:[],cached:[],uncached:[],...userData.sortCriteria}},{type:request.type,isAnime:!!(request.anime||metadata.anime)});
+  const ranked=sortNative(streams,{...userData,sortCriteria:{global:[],cached:[],uncached:[],...userData.sortCriteria}},{type:request.type,isAnime:!!(request.anime||metadata.anime)});
+  // Stable ranking: verified English first, then feasible size within each
+  // language tier, then the original quality/visual preferences.
+  return ranked.sort((a,b)=>(a.audioRank??0)-(b.audioRank??0)||Number(a.overBudget)-Number(b.overBudget));
 }
 
 export function formatter(userData,metadata) {return createFormatter({userData,addonName:userData.addonName,originalLanguage:metadata.originalLanguage,year:metadata.year,primaryTitle:metadata.title});}

@@ -82,6 +82,17 @@ test('hosted addon: blank page, per-account encrypted links, isolated libraries,
     const torboxAuth=new Set(calls.filter(c=>c.host==='api.torbox.app').map(c=>c.auth));
     assert.deepEqual([...torboxAuth].sort(),[`Bearer ${BAD_KEY}`,`Bearer ${KEY_A}`,`Bearer ${KEY_B}`].sort());
 
+    // Different profiles for the same account must not reuse a cached result.
+    const profileLink=async prefs=>(await (await fetch(base+'/api/configure',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({apiKey:KEY_A,...prefs})})).json()).manifestUrl;
+    const strictLink=await profileLink({languageMode:'strict'});
+    const strictStreams=(await (await fetch(strictLink.replace('/manifest.json','')+'/stream/movie/tt123.json')).json()).streams;
+    assert.deepEqual(strictStreams,[],'strict preference does not reuse balanced cached results');
+    const limitedLink=await profileLink({bandwidthMbps:100,hardBandwidthCap:true});
+    const limitedStreams=(await (await fetch(limitedLink.replace('/manifest.json','')+'/stream/movie/tt123.json')).json()).streams;
+    assert.equal(limitedStreams.length,1);
+    assert.equal(limitedStreams[0].behaviorHints.videoSize,fileA.size);
+    assert.match(limitedStreams[0].description,/Mbps avg/);
+
     const tokenA=streamsA[0].url.split('/play/')[1];
     const beforeProbe=calls.length;
     assert.equal((await fetch(baseA+'/play/'+tokenA,{method:'HEAD',redirect:'manual'})).status,204);

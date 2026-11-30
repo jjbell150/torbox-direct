@@ -1,5 +1,5 @@
 {
-  "addonName": "AIOStreams",
+  "addonName": "TorBox Direct",
   "excludedResolutions": [],
   "includedResolutions": [],
   "requiredResolutions": [],
@@ -128,7 +128,7 @@
       },
       {
         "key": "size",
-        "direction": "desc"
+        "direction": "asc"
       },
       {
         "key": "bitrate",
@@ -170,7 +170,7 @@
       },
       {
         "key": "size",
-        "direction": "desc"
+        "direction": "asc"
       },
       {
         "key": "seeders",

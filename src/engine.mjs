@@ -110,7 +110,10 @@ export class DirectEngine {
     const streams=await Promise.all(unique.map(async s=>{
       const rendered=await fmt.format(s);
       const token=this.sign({h:s._release.hash,f:s._file.id,n:s._file.short_name||s._file.name,s:s._file.size,exp:Date.now()+24*3600000});
-      return {...rendered,url:publicBase+'/play/'+token,behaviorHints:{filename:s.filename,videoSize:s.size,folderSize:s.folderSize,service:'torbox',cached:true,notWebReady:!/^.*\.mp4$/i.test(s.filename)||/hevc|h\.?265|av1/i.test(s.parsedFile.encode||'')||s.parsedFile.visualTags.some(t=>/DV|HDR/.test(t)),bingeGroup:`torbox-direct|${s.parsedFile.resolution}|${s.parsedFile.quality}`}};
+      const audio=s.audioRank===0?'English labelled':s.audioRank===1?'Original audio labelled':s.audioRank===2?'Audio unverified':s.audioRank===3?'Multilingual · English unverified':null;
+      const speed=s.estimatedMbps===null?null:'~'+s.estimatedMbps.toFixed(1)+' Mbps avg'+(s.overBudget?' (over budget)':'');
+      const detail=[audio,speed].filter(Boolean).join(' · ');
+      return {...rendered,description:[rendered.description,detail].filter(Boolean).join('\n'),url:publicBase+'/play/'+token,behaviorHints:{filename:s.filename,videoSize:s.size,folderSize:s.folderSize,service:'torbox',cached:true,notWebReady:!/^.*\.mp4$/i.test(s.filename)||/hevc|h\.?265|av1/i.test(s.parsedFile.encode||'')||s.parsedFile.visualTags.some(t=>/DV|HDR/.test(t)),bingeGroup:`torbox-direct|${s.parsedFile.resolution}|${s.parsedFile.quality}`}};
     }));
     const value={streams,metrics:{totalMs:Math.round(performance.now()-start),catalogMs:Math.round(catalogMs),indexMs:Math.round(indexMs),torboxMs:Math.round(torboxMs),cache:source,hashIndex:discovery.status==='fulfilled'?discovery.value.source:'unavailable',candidates:rows.length,cached:cached.size,matched:matched.length,returned:streams.length}};
     return value;

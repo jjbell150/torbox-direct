@@ -10,7 +10,7 @@ import {ReleaseIndex} from '../src/index.mjs';
 test('private configuration is randomized authenticated encryption and account signing is isolated',()=>{
   const cipher=configurationCipher(randomBytes(32).toString('base64url'));
   const a={apiKey:'account-a-fixture-123456789'},b={apiKey:'account-b-fixture-123456789'};
-  const one=cipher.seal(a),two=cipher.seal(a);assert.notEqual(one,two);assert.deepEqual(cipher.open(one),{...a,tmdbKey:undefined});
+  const one=cipher.seal(a),two=cipher.seal(a);assert.notEqual(one,two);assert.deepEqual(cipher.open(one),{...a,tmdbKey:undefined,languageMode:'balanced',bandwidthMbps:100,hardBandwidthCap:false});
   assert.equal(cipher.accountId(cipher.open(one)),cipher.accountId(cipher.open(two)));
   assert.notEqual(cipher.signingKey(cipher.accountId(a)),cipher.signingKey(cipher.accountId(b)));
   const raw=Buffer.from(one.slice(3),'base64url');assert.ok(!raw.includes(Buffer.from(a.apiKey)));raw[14]^=1;

@@ -23,7 +23,7 @@ const PAGE_CSP="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'
 
 export function manifest(config,baseUrl) {
   return {
-    id:'app.vercel.torbox-direct',version:'0.4.0',name:'TorBox Direct',
+    id:'app.vercel.torbox-direct',version:'0.5.0',name:'TorBox Direct',
     description:'Direct TorBox cache checks and playback, with your 4K, Dolby Vision and IMAX stream style. Discovery uses an ID-to-hash release index.',
     logo:baseUrl+'/logo.png',
     resources:[{name:'stream',types:['movie','series','anime'],idPrefixes:['tt','tmdb:','mal:','kitsu:','anilist:','anidb:']}],
@@ -81,9 +81,9 @@ export function createHostedHandler({secret=process.env.TORBOX_DIRECT_SECRET,pub
     return limited;
   };
   const engineFor=config=>{
-    const id=cipher.accountId(config);
-    let engine=engines.get(id);
-    if(engine){engines.delete(id);engines.set(id,engine);return engine;}
+    const id=cipher.accountId(config),engineId=id+':'+config.languageMode+':'+config.bandwidthMbps+':'+config.hardBandwidthCap;
+    let engine=engines.get(engineId);
+    if(engine){engines.delete(engineId);engines.set(engineId,engine);return engine;}
     if(engines.size>=MAX_ENGINES){
       const idle=[...engines].find(([,entry])=>!entry.activeRequests);
       if(!idle)throw new ConfigurationError('ADDON_BUSY','Try again in a moment.',503);
@@ -92,9 +92,9 @@ export function createHostedHandler({secret=process.env.TORBOX_DIRECT_SECRET,pub
     engine=new DirectEngine({
       index,libraryIndex:new ReleaseIndex(),
       torbox:new TorBox({apiKey:config.apiKey,fetchImpl}),
-      userData:preferences,signingKey:cipher.signingKey(id),tmdbKey:config.tmdbKey,fetchImpl,sources,
+      userData:{...preferences,languageMode:config.languageMode,bandwidthMbps:config.bandwidthMbps,hardBandwidthCap:config.hardBandwidthCap},signingKey:cipher.signingKey(id),tmdbKey:config.tmdbKey,fetchImpl,sources,
     });
-    engines.set(id,engine);
+    engines.set(engineId,engine);
     return engine;
   };
   const baseUrl=req=>{
