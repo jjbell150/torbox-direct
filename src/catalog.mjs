@@ -42,7 +42,7 @@ export class Catalog {
     return {type,id:row.imdb[0],season,episode,anime:true,key:`${type}:${row.imdb[0]}${type==='series'?`:${season}:${episode}`:''}`};
   }
   async metadata(request) {
-    const key=`catalog:v4:${this.tmdbKey?'enriched':'basic'}:${request.type}:${request.id}`;
+    const key=`catalog:v5:${this.tmdbKey?'enriched':'basic'}:${request.type}:${request.id}`;
     const cached=this.index.getMetadata(key);
     if (cached && Date.now()-cached.cachedAt<7*86400000) return cached;
     if (this.inflight.has(key)) return this.inflight.get(key);
@@ -74,8 +74,11 @@ export class Catalog {
     const r=await this.fetch(`https://v3-cinemeta.strem.io/meta/${request.type}/${imdb}.json`,{signal:AbortSignal.timeout(12000)});
     const {meta}=await r.json();
     if (!r.ok || !meta?.name) throw Object.assign(new Error('Catalog metadata unavailable'),{code:'METADATA_UNAVAILABLE',status:502});
-    const seasonEpisodes={};
-    for(const video of meta.videos||[])if(video.season>0&&video.episode>0)seasonEpisodes[video.season]=Math.max(seasonEpisodes[video.season]||0,video.episode);
+    const seasonEpisodes={},episodeRuntimes={};
+    for(const video of meta.videos||[])if(video.season>0&&video.episode>0){
+      seasonEpisodes[video.season]=Math.max(seasonEpisodes[video.season]||0,video.episode);
+      if(typeof video.runtime==='number'||typeof video.runtime==='string')episodeRuntimes[video.season+':'+video.episode]=video.runtime;
+    }
     if(meta.moviedb_id&&/^\d+$/.test(String(meta.moviedb_id)))this.index.setMetadata(`id-map:${request.type}:tmdb:${meta.moviedb_id}`,{imdb});
     let originalLanguage=meta.language||undefined,aliases=[];
     if(this.tmdbKey&&meta.moviedb_id){
@@ -90,6 +93,6 @@ export class Catalog {
         aliases=[...new Set(aliases.filter(x=>x&&x.toLowerCase()!==meta.name.toLowerCase()))];
       }catch{}
     }
-    return {imdb,title:meta.name,aliases,year:Number(String(meta.releaseInfo||meta.year||'').slice(0,4))||undefined,originalLanguage,runtime:meta.runtime,seasonEpisodes,anime:animeImdb?.has(imdb)||false};
+    return {imdb,title:meta.name,aliases,year:Number(String(meta.releaseInfo||meta.year||'').slice(0,4))||undefined,originalLanguage,runtime:meta.runtime,seasonEpisodes,episodeRuntimes,anime:animeImdb?.has(imdb)||false};
   }
 }
