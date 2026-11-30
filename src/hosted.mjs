@@ -81,7 +81,7 @@ export function createHostedHandler({secret=process.env.TORBOX_DIRECT_SECRET,pub
     return limited;
   };
   const engineFor=config=>{
-    const id=cipher.accountId(config),engineId=id+':'+config.languageMode+':'+config.bandwidthMbps+':'+config.hardBandwidthCap;
+    const id=cipher.accountId(config),engineId=id+':'+config.languageMode+':'+config.bandwidthMbps+':'+config.hardBandwidthCap+':'+(config.deviceProfile||'auto');
     let engine=engines.get(engineId);
     if(engine){engines.delete(engineId);engines.set(engineId,engine);return engine;}
     if(engines.size>=MAX_ENGINES){
@@ -92,7 +92,7 @@ export function createHostedHandler({secret=process.env.TORBOX_DIRECT_SECRET,pub
     engine=new DirectEngine({
       index,libraryIndex:new ReleaseIndex(),
       torbox:new TorBox({apiKey:config.apiKey,fetchImpl}),
-      userData:{...preferences,languageMode:config.languageMode,bandwidthMbps:config.bandwidthMbps,hardBandwidthCap:config.hardBandwidthCap},signingKey:cipher.signingKey(id),tmdbKey:config.tmdbKey,fetchImpl,sources,
+      userData:{...preferences,languageMode:config.languageMode,bandwidthMbps:config.bandwidthMbps,hardBandwidthCap:config.hardBandwidthCap,deviceProfile:config.deviceProfile||'auto'},signingKey:cipher.signingKey(id),tmdbKey:config.tmdbKey,fetchImpl,sources,
     });
     engines.set(engineId,engine);
     return engine;
