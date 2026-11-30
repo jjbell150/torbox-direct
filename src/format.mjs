@@ -73,9 +73,12 @@ export function audioRank(languages,original,mode='balanced') {
 }
 
 export function estimatedMbps(size,metadata,request) {
-  const raw=metadata.runtime;
-  let minutes=typeof raw==='number'?raw:Number(String(raw||'').match(/^\s*(\d+(?:\.\d+)?)(?:\s*(?:min|minutes|m))?\s*$/i)?.[1]);
-  if(!Number.isFinite(minutes)||minutes<1||minutes>600)minutes=request.type==='series'?45:120;
+  const parseMinutes=raw=>{
+    const n=typeof raw==='number'?raw:Number(String(raw||'').match(/^\s*(\d+(?:\.\d+)?)(?:\s*(?:min|minutes|m))?\s*$/i)?.[1]);
+    return Number.isFinite(n)&&n>=1&&n<=600?n:null;
+  };
+  const episodeRuntime=request.type==='series'?metadata.episodeRuntimes?.[request.season+':'+request.episode]:null;
+  const minutes=parseMinutes(episodeRuntime)??parseMinutes(metadata.runtime)??(request.type==='series'?45:120);
   return Number.isFinite(size)&&size>0?size*8/(minutes*60*1e6):null;
 }
 
@@ -148,41 +151,54 @@ export function compactCard(stream, recommended=false) {
   return {name,description:[details,technical].filter(Boolean).join('\n')};
 }
 
-// Pick one practical default independently of the display order. Metadata is
-// inferred from release labels; no playback quality or audio-track guarantees.
-export function recommendStream(streams, userData={}) {
-  if (!streams.length) return null;
-  const speed=Number(userData.bandwidthMbps);
-  const budget=speed>0?speed*.6:Infinity;
+// Only stable release attributes; never identify a release family by resolution alone.
+export function continuityProfile(s) {
+  const p=s.parsedFile||{};
+  const norm=v=>typeof v==='string'&&v.toLowerCase()!=='unknown'?v.trim().toLowerCase():'';
+  const set=v=>[...new Set((v||[]).map(norm).filter(Boolean))].sort().join(',');
+  return {hash:s._release?.hash||s.hash||'',group:norm(p.releaseGroup),resolution:norm(p.resolution),
+    quality:norm(p.quality),encode:norm(p.encode),visual:set(p.visualTags),
+    audio:set(p.audioTags),channels:set(p.audioChannels),languages:set((p.languages||[]).filter(v=>!['Original','Unknown'].includes(v)))};
+}
+export function continuityFamily(p) {
+  if(!p.group||!p.resolution||!p.quality||!p.encode)return '';
+  return JSON.stringify([p.group,p.resolution,p.quality,p.encode,p.visual,p.audio,p.channels,p.languages]);
+}
+export function continuityMatch(a,b) {
+  if(!a||!b)return 0;
+  if(a.hash&&a.hash===b.hash)return 2;
+  const family=continuityFamily(a);
+  return family&&family===continuityFamily(b)?1:0;
+}
+
+// The scoring model uses release metadata, not measured picture/audio quality.
+export function recommendStream(streams,userData={},previous=null) {
+  if(!streams.length)return null;
+  const speed=Number(userData.bandwidthMbps),budget=speed>0?speed*.6:Infinity;
   const resolution=s=>Number(String(s.parsedFile?.resolution).match(/^([0-9]+)p$/)?.[1])||0;
-  const audio=s=>s.audioRank??audioRank(s.parsedFile?.languages,undefined,userData.languageMode||'balanced');
-  const language=s=>{const rank=audio(s);return rank<0?4:rank;};
-  const bandwidth=s=>s.overBudget?2:!Number.isFinite(s.estimatedMbps)&&Number.isFinite(budget)?1:0;
+  const language=s=>{const rank=s.audioRank??audioRank(s.parsedFile?.languages,undefined,userData.languageMode||'balanced');return rank<0?4:rank;};
+  const rate=s=>Number.isFinite(s.estimatedMbps)&&s.estimatedMbps>0?s.estimatedMbps:null;
+  const bandwidth=s=>s.overBudget||rate(s)!==null&&rate(s)>budget?2:rate(s)===null&&Number.isFinite(budget)?1:0;
   const quality={'BluRay REMUX':5,'BluRay':4,'WEB-DL':4,'WEBRip':3,'HDRip':2,'HDTV':2,'DVD REMUX':2,'DVDRip':1};
   const score=s=>{
-    const p=s.parsedFile||{},v=p.visualTags||[],a=p.audioTags||[],ch=p.audioChannels||[];
-    const px=resolution(s);
-    const efficient=['HEVC','AV1'].includes(p.encode);
-    // Broad, intentionally capped bitrate proxy: diminishing returns, not a
-    // measurement of picture quality. Efficient codecs need less data.
-    const rate=Number(s.estimatedMbps)||0;
+    const p=s.parsedFile||{},v=p.visualTags||[],a=p.audioTags||[],ch=p.audioChannels||[],px=resolution(s);
+    const efficiency=p.encode==='AV1'?1.65:p.encode==='HEVC'?1.45:1;
     const target=px>=2160?18:px>=1440?10:px>=1080?5:px>=720?2.5:1.2;
-    const adequacy=Math.min(1,rate*(efficient?1.5:1)/target);
-    const visual=(v.includes('IMAX')?1.5:0)+(v.some(t=>['DV','HDR+DV','HDR10+','HDR10','HDR','HLG'].includes(t))?1.5:0);
-    const sound=(a.includes('Atmos')||a.includes('DTS:X')?1:0)+(ch.some(c=>['5.1','6.1','7.1'].includes(c))?.5:0);
-    const pressure=Number.isFinite(budget)&&rate>0?Math.min(1,rate/budget):0;
-    return (quality[p.quality]||0)*1.3+visual+sound+adequacy*3+(efficient?.4:0)-pressure*1.5;
+    const adequacy=rate(s)===null?.45:Math.min(1,rate(s)*efficiency/target);
+    // Saturate the bitrate benefit; severe compression can outweigh a nominal
+    // resolution step. A bitrate estimate is only a weak proxy for quality.
+    const pixels=px>=2160?10:px>=1440?8:px>=1080?6:px>=720?3.5:px>=480?1.5:0;
+    const visual=(v.includes('IMAX')?1.2:0)+(v.some(t=>['DV','HDR+DV','HDR10+','HDR10','HDR','HLG'].includes(t))?1.3:0);
+    const sound=(a.includes('Atmos')||a.includes('DTS:X')?.8:0)+(ch.some(c=>['5.1','6.1','7.1'].includes(c))?.4:0);
+    const pressure=Number.isFinite(budget)&&rate(s)!==null?Math.min(1,rate(s)/budget):0;
+    const continuity=continuityMatch(continuityProfile(s),previous);
+    return pixels+(quality[p.quality]||0)*1.3+visual+sound+adequacy*4-((1-adequacy)**2)*5
+      +(efficiency>1?.4:0)-pressure*2+(continuity===2?3:continuity===1?2:0)+(s.library?.15:0);
   };
-  // Audio confidence takes precedence among viable releases; a known
-  // over-budget release never wins over one that fits. Unknown estimates
-  // are preferred to known over-budget releases, but not measured fits.
-  const compare=(a,b)=>bandwidth(a)-bandwidth(b)||language(a)-language(b)||
-    resolution(b)-resolution(a)||score(b)-score(a)||
-    (bandwidth(a)===2?(a.estimatedMbps??Infinity)-(b.estimatedMbps??Infinity):0);
-  // If nothing fits, minimize estimated load before resolution, after language.
   const allOver=streams.every(s=>bandwidth(s)===2);
-  return streams.reduce((best,s)=>{
-    const diff=allOver?language(s)-language(best)||(s.estimatedMbps??Infinity)-(best.estimatedMbps??Infinity)||compare(s,best):compare(s,best);
-    return diff<0?s:best;
-  });
+  // Never trade a feasible connection or better audio evidence for continuity.
+  // If all streams exceed budget, pick the least demanding in the best audio tier.
+  const compare=(a,b)=>bandwidth(a)-bandwidth(b)||language(a)-language(b)||
+    (allOver?(rate(a)??Infinity)-(rate(b)??Infinity):0)||score(b)-score(a)||resolution(b)-resolution(a);
+  return streams.reduce((best,s)=>compare(s,best)<0?s:best);
 }
