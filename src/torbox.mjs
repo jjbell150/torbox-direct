@@ -67,6 +67,15 @@ export class TorBoxError extends Error {
   }
 }
 
+export function validatePlaybackUrl(link){
+  let url;
+  try { url = new URL(link); } catch { throw new TorBoxError('BAD_PLAYBACK_LINK', 'TorBox returned an invalid playback link'); }
+  // TorBox Hyperdrive uses multiple official CDN domains, not just .st.
+  // https://support.torbox.app/en/articles/12667085-torbox-is-being-blocked-by-my-anti-virus-software
+  if (url.protocol !== 'https:' || url.username || url.password || url.port || !/(^|\.)tb-cdn\.(app|cx|io|pw|sh|st|to|earth)$/.test(url.hostname)) throw new TorBoxError('BAD_PLAYBACK_LINK', 'TorBox returned an unexpected playback host');
+  return url;
+}
+
 export class TorBox {
   constructor({ apiKey, fetchImpl = fetch, baseUrl = 'https://api.torbox.app/v1/api' }) {
     if (!apiKey) throw new Error('A TorBox API key is required');
@@ -307,11 +316,7 @@ export class TorBox {
   }
   async _playLink(item,file,ip) {
     const link = await this.request('/torrents/requestdl', { query: { token: this.apiKey, torrent_id: item.id, file_id: file.id, zip_link:false, redirect: false, ...(ip?{user_ip:ip}:{}) },timeoutMs:10000 });
-    let url;
-    try { url = new URL(link); } catch { throw new TorBoxError('BAD_PLAYBACK_LINK', 'TorBox returned an invalid playback link'); }
-    // TorBox Hyperdrive uses multiple official CDN domains, not just .st.
-    // https://support.torbox.app/en/articles/12667085-torbox-is-being-blocked-by-my-anti-virus-software
-    if (url.protocol !== 'https:' || url.username || url.password || url.port || !/(^|\.)tb-cdn\.(app|cx|io|pw|sh|st|to|earth)$/.test(url.hostname)) throw new TorBoxError('BAD_PLAYBACK_LINK', 'TorBox returned an unexpected playback host');
+    const url=validatePlaybackUrl(link);
     return { url: url.href, torrentId: item.id, fileId: file.id, ...(videoHash(file)?{videoHash:videoHash(file)}:{}) };
   }
 }
