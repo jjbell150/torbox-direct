@@ -4,6 +4,8 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {TorBox,requestViewerIp} from './torbox.mjs';
 import {ReleaseIndex} from './index.mjs';
+import {diagnoseOwned} from './diagnostics.mjs';
+import {BoundedCache} from './cache.mjs';
 import {DirectEngine,publicSources} from './engine.mjs';
 import {configurationCipher,ConfigurationError} from './configuration.mjs';
 import {configureHTML,configureScript,renderConfiguration} from './configure.mjs';
@@ -73,6 +75,8 @@ export function createHostedHandler({secret=process.env.TORBOX_DIRECT_SECRET,pub
   // Best-effort per-instance throttle for link generation (each attempt calls TorBox).
   const attempts=new Map();
   const searchLimits=new Map();
+  const diagnosticLimits=new BoundedCache({maxEntries:2048,maxWeight:2048});
+  let activeDiagnostics=0;
   const acquireSearch=config=>{
     // The same TorBox account shares its budget across all configuration profiles.
     const id=cipher.accountId({...config,tmdbKey:undefined}),now=Date.now();
@@ -137,9 +141,11 @@ export function createHostedHandler({secret=process.env.TORBOX_DIRECT_SECRET,pub
       const addonHeaders={'Access-Control-Allow-Origin':'*'};
       const editMatch=path.match(/^\/([^/]+)\/configure$/);
       const editToken=editMatch&&TOKEN.test(editMatch[1])?editMatch[1]:null;
+      const diagnosticMatch=path.match(/^\/([^/]+)\/diagnostics$/);
+      const diagnosticToken=diagnosticMatch&&TOKEN.test(diagnosticMatch[1])?diagnosticMatch[1]:null;
       const pageHeaders={'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':PAGE_CSP,'X-Frame-Options':'DENY'};
       if(req.method==='OPTIONS'){res.writeHead(204,{...SECURITY_HEADERS,...addonHeaders,'Access-Control-Allow-Methods':'GET, HEAD, OPTIONS'});res.end();return;}
-      if(req.method==='POST'&&path!=='/api/configure'&&path!=='/configure'&&!editToken)return send(405,{error:{code:'METHOD_NOT_ALLOWED'}});
+      if(req.method==='POST'&&path!=='/api/configure'&&path!=='/configure'&&!editToken&&!diagnosticToken)return send(405,{error:{code:'METHOD_NOT_ALLOWED'}});
       if(!['GET','HEAD','POST'].includes(req.method))return send(405,{error:{code:'METHOD_NOT_ALLOWED'}});
 
       if(path==='/'&&req.method!=='POST'){res.writeHead(302,{...SECURITY_HEADERS,Location:'/configure'});res.end();return;}
@@ -183,6 +189,19 @@ export function createHostedHandler({secret=process.env.TORBOX_DIRECT_SECRET,pub
         }
         console.log(JSON.stringify({event:'configured'}));
         return send(200,{manifestUrl:`${baseUrl(req)}/${token}/manifest.json`,hasTmdbKey:Boolean(config.tmdbKey)});
+      }
+
+      if(diagnosticToken&&req.method==='POST'){
+        if(req.headers.origin!==baseUrl(req))return send(403,{error:{code:'INVALID_ORIGIN',message:'Run this test from your configuration page.'}});
+        ready();
+        const config=cipher.open(diagnosticToken),id=cipher.accountId({...config,tmdbKey:undefined});
+        if(diagnosticLimits.get(id)||activeDiagnostics>=2)throw new ConfigurationError('DIAGNOSTIC_BUSY','Try the diagnostic again in a minute.',429);
+        diagnosticLimits.set(id,true,{ttl:60000});activeDiagnostics++;
+        try{
+          const report=await diagnoseOwned(new TorBox({apiKey:config.apiKey,fetchImpl}));
+          console.log(JSON.stringify({event:'diagnostic',ok:report.ok,checks:report.checks.map(({name,ok,code})=>({name,ok,code}))}));
+          return send(200,report);
+        }finally{activeDiagnostics--;}
       }
 
       const match=path.match(/^\/([^/]+)\/(.+)$/);
