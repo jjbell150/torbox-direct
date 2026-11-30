@@ -68,14 +68,14 @@ export class DirectEngine {
     const previous=this.cache.get(key);
     if(previous)return bind({...previous,metrics:{...previous.metrics,totalMs:0,cache:'response'}});
     if(this.inflight.has(key))return bind(await this.inflight.get(key));
-    const pending=this._search(request,publicBase).then(value=>{
+    const pending=this._search(request).then(value=>{
       const weight=value.streams.reduce((sum,stream)=>sum+1024+2*((stream.url||'').length+(stream.name||'').length+(stream.description||'').length+(stream.behaviorHints.filename||'').length),512);
       this.cache.set(key,value,{ttl:value.metrics.partial?PARTIAL_TTL_MS:value.streams.length?RESULT_TTL_MS:5000,weight});
       return value;
     }).finally(()=>this.inflight.delete(key));
     this.inflight.set(key,pending);return bind(await pending);
   }
-  async _search(request,publicBase) {
+  async _search(request) {
     const start=performance.now();
     const metadataPending=this.catalog.metadata(request);
     const seedPending=metadataPending.then(meta=>this.seed.candidates(request,meta));
@@ -173,7 +173,7 @@ export class DirectEngine {
       const identity=entry=>({h:entry._release.hash,f:entry._file.id,n:entry._file.short_name||entry._file.name,p:entry._file.name,...(videoHash(entry._file)?{v:videoHash(entry._file)}:{}),s:entry._file.size});
       const alternatives=(copies.get(s)||[]).map(identity);
       const token=this.sign({...identity(s),...(alternatives.length?{alternatives}:{}),exp:Date.now()+24*3600000,...(series?{continuity:{id:series.id,season:series.season,episode:series.episode,profile}}:{})});
-      return {...rendered,url:publicBase+'/play/'+token,behaviorHints:{filename:s.filename,videoSize:s.size,...(videoHash(s._file)?{videoHash:videoHash(s._file)}:{}),folderSize:s.folderSize,service:'torbox',cached:true,notWebReady:!/^.*\.mp4$/i.test(s.filename)||/hevc|h\.?265|av1/i.test(s.parsedFile.encode||'')||s.parsedFile.visualTags.some(t=>/DV|HDR/.test(t)),...(bingeGroup?{bingeGroup}:{})}};
+      return {...rendered,url:'/play/'+token,behaviorHints:{filename:s.filename,videoSize:s.size,...(videoHash(s._file)?{videoHash:videoHash(s._file)}:{}),folderSize:s.folderSize,service:'torbox',cached:true,notWebReady:!/^.*\.mp4$/i.test(s.filename)||/hevc|h\.?265|av1/i.test(s.parsedFile.encode||'')||s.parsedFile.visualTags.some(t=>/DV|HDR/.test(t)),...(bingeGroup?{bingeGroup}:{})}};
     });
     const value={streams,choices,series,metrics:{totalMs:Math.round(performance.now()-start),catalogMs:Math.round(catalogMs),indexMs:Math.round(indexMs),torboxMs:Math.round(torboxMs),cache:source,hashIndex:discovery.status==='fulfilled'?discovery.value.source:'unavailable',partial,candidates:rows.length,cached:cached.size,matched:matched.length,returned:streams.length}};
     return value;
