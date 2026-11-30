@@ -5,7 +5,7 @@ import {TorBox,selectFile} from '../src/torbox.mjs';
 import {ReleaseIndex} from '../src/index.mjs';
 import {DirectEngine} from '../src/engine.mjs';
 import {parseRequest} from '../src/catalog.mjs';
-import {parsedStream,filterAndSort,formatter} from '../src/format.mjs';
+import {parsedStream,filterAndSort,formatter,compactCard} from '../src/format.mjs';
 const hash='a'.repeat(40);
 const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json'}});
 const prefs=JSON.parse(readFileSync(new URL('../deployment/preferences.json',import.meta.url),'utf8'));
@@ -90,4 +90,12 @@ test('AI upscaled and 3D releases obey the visual-tag exclusions',()=>{
  const legitimate=parsedStream({hash,title,size:100},{size:100},{id:0,name:title+'.mkv',size:100},{type:'movie'});
  assert.ok(!legitimate.parsedFile.visualTags.includes('Upscaled'));
  assert.equal(filterAndSort([legitimate],profile,{title:'Example',year:2026},{type:'movie'}).length,1);
+});
+
+test('compact cards use plain resolution, friendly audio and size, technical details last',()=>{
+ const s={size:64800000000,audioRank:0,overBudget:false,parsedFile:{resolution:'2160p',quality:'BluRay REMUX',visualTags:['IMAX','DV','HDR10','10bit'],audioTags:['TrueHD','Atmos'],audioChannels:['7.1'],languages:['English','Japanese','Original'],encode:'HEVC',releaseGroup:'FraMeSToR'}};
+ assert.deepEqual(compactCard(s),{name:'4K · IMAX · Dolby Vision · HDR10',description:'English + Japanese · Atmos · 64.8 GB\nBluRay REMUX · HEVC · TrueHD 7.1 · 10-bit · FraMeSToR'});
+ const fallback=compactCard({size:142290000,audioRank:2,overBudget:true,parsedFile:{resolution:'1080p',languages:['Unknown'],quality:'Unknown',encode:'Unknown'}});
+ assert.deepEqual(fallback,{name:'1080p',description:'Audio language unconfirmed · 142 MB · May buffer'});
+ assert.deepEqual(compactCard({size:850000000,parsedFile:{resolution:'720p',audioTags:['AAC'],audioChannels:['2.0'],languages:['English'],quality:'WEBRip',encode:'AVC'}}),{name:'720p',description:'English · Stereo · 850 MB\nWEBRip · AVC · AAC 2.0'});
 });
