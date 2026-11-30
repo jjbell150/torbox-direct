@@ -2,20 +2,21 @@ export const configureScript=`
 const form=document.querySelector('form'),status=document.querySelector('#status');
 const output=document.querySelector('#result'),manifest=document.querySelector('#manifest');
 const submit=document.querySelector('#generate');
+const editing=()=>form.dataset.editing==='true';
 form.addEventListener('submit',async event=>{
-  event.preventDefault();submit.disabled=true;output.hidden=true;manifest.value='';status.textContent='Checking your key…';
+  event.preventDefault();submit.disabled=true;output.hidden=true;manifest.value='';status.textContent='Saving your configuration…';
   try{
-    const response=await fetch('/api/configure',{method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',body:JSON.stringify({apiKey:form.elements.apiKey.value.trim(),tmdbKey:form.elements.tmdbKey.value.trim(),languageMode:form.elements.languageMode.value,bandwidthMbps:Number(form.elements.bandwidthMbps.value),hardBandwidthCap:form.elements.hardBandwidthCap.checked})});
+    const response=await fetch(editing()?location.pathname:'/api/configure',{method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',body:JSON.stringify({apiKey:form.elements.apiKey.value.trim(),tmdbKey:form.elements.tmdbKey.value.trim(),clearTmdbKey:form.elements.clearTmdbKey.checked,languageMode:form.elements.languageMode.value,bandwidthMbps:Number(form.elements.bandwidthMbps.value),hardBandwidthCap:form.elements.hardBandwidthCap.checked})});
     const data=await response.json();
     if(!response.ok)throw new Error(data.error?.message||'Could not create your link. Try again.');
-    form.reset();manifest.value=data.manifestUrl;output.hidden=false;status.textContent='Your private link is ready.';
+    form.elements.apiKey.value='';form.elements.tmdbKey.value='';form.elements.clearTmdbKey.checked=false;form.dataset.editing='true';form.elements.apiKey.required=false;form.elements.apiKey.placeholder='Saved — leave blank to keep';form.elements.tmdbKey.placeholder=data.hasTmdbKey?'Saved — leave blank to keep':'Optional TMDB API key';document.querySelector('#removeTmdb').hidden=!data.hasTmdbKey;submit.textContent='Save configuration';history.replaceState(null,'',new URL(data.manifestUrl).pathname.replace(/manifest\\.json$/, 'configure'));manifest.value=data.manifestUrl;output.hidden=false;status.textContent='Saved. Select Install in Stremio to apply the updated configuration.';
     document.querySelector('#install').href=data.manifestUrl.replace(/^https?:/, 'stremio:');
     manifest.focus();manifest.select();
   }catch(error){status.textContent=error.message||'Could not connect. Try again.';}
   finally{submit.disabled=false;}
 });
 document.querySelector('#copy').addEventListener('click',async()=>{
-  try{await navigator.clipboard.writeText(manifest.value);status.textContent='Copied. Paste this URL into Nuvio’s addon URL field.';}
+  try{await navigator.clipboard.writeText(manifest.value);status.textContent='Copied. Paste this URL into Stremio or Nuvio.';}
   catch{manifest.focus();manifest.select();status.textContent='Select and copy the link, then paste it into Nuvio.';}
 });
 `;
@@ -27,14 +28,27 @@ export const configureHTML=`<!doctype html>
 </style></head><body><main>
 <img src="/logo.png" alt="TorBox Direct" width="76" height="76" style="display:block;margin-bottom:24px;border-radius:18px"><div class="eyebrow">Nuvio & Stremio addon</div><h1>TorBox Direct</h1><p>Your cached streams. Your own TorBox account.</p>
 <div class="tags"><span>Cached only</span><span>4K · Dolby Vision · IMAX preferred</span><span>Your stream card style</span></div>
-<form autocomplete="off"><label for="apiKey">TorBox API key</label><input id="apiKey" name="apiKey" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" minlength="16" maxlength="256" required placeholder="Enter your own API key"><small>Find it in your <a href="https://torbox.app/settings" target="_blank" rel="noreferrer">TorBox settings</a>.</small>
-<details><summary>Optional: TMDB key for additional ID mapping coverage</summary><label for="tmdbKey">TMDB API key</label><input id="tmdbKey" name="tmdbKey" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" minlength="16" maxlength="256"><small>Public ID mapping works without this; your key can improve coverage for unmapped TMDB IDs.</small></details>
+<form autocomplete="off" data-editing="false"><label for="apiKey">TorBox API key</label><input id="apiKey" name="apiKey" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" minlength="16" maxlength="256" required placeholder="Enter your own API key"><small>Find it in your <a href="https://torbox.app/settings" target="_blank" rel="noreferrer">TorBox settings</a>.</small>
+<details><summary>Optional: TMDB key for additional ID mapping coverage</summary><label for="tmdbKey">TMDB API key</label><input id="tmdbKey" name="tmdbKey" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" minlength="16" maxlength="256"><small>Public ID mapping works without this; your key can improve coverage for unmapped TMDB IDs.</small><label id="removeTmdb" hidden><input type="checkbox" name="clearTmdbKey">Remove saved TMDB key</label></details>
 <label for="languageMode">Audio preference</label><select id="languageMode" name="languageMode"><option value="balanced">English first · allow unverified fallback</option><option value="strict">Explicit English only</option><option value="original">English or original audio</option></select><small>Filename labels are estimates, not verified audio tracks. Strict mode may hide valid unlabelled releases.</small>
 <label for="bandwidthMbps">Sustained TorBox speed (Mbps)</label><input id="bandwidthMbps" name="bandwidthMbps" type="number" value="100" min="0" max="10000" step="1" required><small>0 disables size-based ranking. Uses 60% of your measured speed as an average-bitrate budget; large files stay available unless the cap is enabled.</small>
 <label><input type="checkbox" name="hardBandwidthCap">Hide files above the estimated bandwidth budget</label>
 <button id="generate" type="submit">Generate private manifest URL</button></form>
 <div id="status" role="status" aria-live="polite"></div>
 <section id="result" class="result" hidden><h2>Add to Stremio or Nuvio</h2><label for="manifest">Private manifest URL</label><input id="manifest" readonly autocomplete="off" spellcheck="false"><div class="actions"><button id="copy" type="button">Copy manifest URL</button><a id="install" class="install">Install in Stremio</a></div><p>Paste the copied URL into Nuvio’s addon URL field. <strong>Treat this link like your TorBox API key.</strong> TorBox’s own download links contain your API key, so anyone who has this link can play through your account and read the key from a playback redirect.</p></section>
-<p class="privacy">This page starts empty. Your key is checked with TorBox once, then encrypted into your private link. The server does not store it in any database or file, and this page does not keep it in your browser. The server decrypts your link only while answering your own requests, so you are trusting whoever runs this instance, as with any hosted addon. If a link leaks, regenerate your TorBox API key: every old link stops working.</p>
+<p class="privacy">New installations start empty. Existing installations retain credentials and preferences; leave saved key fields blank to keep them. Your key is encrypted into your private link, not stored in a database, file or browser storage. The server decrypts your link only while answering your own requests, so you are trusting whoever runs this instance, as with any hosted addon. If a link leaks, regenerate your TorBox API key: every old link stops working.</p>
 <footer>Release metadata index → direct TorBox cache checks → TorBox playback. <a href="/source.zip">Source · AGPL-3.0</a></footer>
 </main><script src="/configure.js" defer></script></body></html>`;
+
+// Only validated enum, integer and boolean preferences enter the HTML. Never render raw keys.
+export function renderConfiguration(config) {
+  if(!config)return configureHTML;
+  return configureHTML.replace('data-editing="false"','data-editing="true"')
+    .replace('required placeholder="Enter your own API key"','placeholder="Saved — leave blank to keep"')
+    .replace('id="tmdbKey" name="tmdbKey"','id="tmdbKey" name="tmdbKey" placeholder="'+(config.tmdbKey?'Saved — leave blank to keep':'Optional TMDB API key')+'"')
+    .replace('id="removeTmdb" hidden',config.tmdbKey?'id="removeTmdb"':'id="removeTmdb" hidden')
+    .replace('value="'+config.languageMode+'"','value="'+config.languageMode+'" selected')
+    .replace('type="number" value="100"','type="number" value="'+config.bandwidthMbps+'"')
+    .replace('name="hardBandwidthCap"','name="hardBandwidthCap"'+(config.hardBandwidthCap?' checked':''))
+    .replace('Generate private manifest URL','Save configuration');
+}
