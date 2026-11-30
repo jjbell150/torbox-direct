@@ -58,7 +58,7 @@ function matchingFile(item,chosen) {
 }
 const authCodes=new Set(['BAD_TOKEN','AUTH_ERROR','NO_AUTH','OAUTH_VERIFICATION_ERROR']);
 const recoverCodes=new Set(['ITEM_NOT_FOUND','FILE_NOT_FOUND','TORBOX_ITEM_MISMATCH','LINK_OFFLINE']);
-const suppressCodes=new Set(['NO_LONGER_CACHED','FILE_NOT_FOUND','TORBOX_ITEM_MISMATCH','ITEM_NOT_FOUND','LINK_OFFLINE','NOT_READY']);
+const suppressCodes=new Set(['NO_LONGER_CACHED','DOWNLOAD_NOT_CACHED','FILE_NOT_FOUND','TORBOX_ITEM_MISMATCH','ITEM_NOT_FOUND','LINK_OFFLINE','NOT_READY']);
 export class TorBoxError extends Error {
   constructor(code, message, status = 502) {
     super(message);
@@ -260,11 +260,17 @@ export class TorBox {
     if(item.id!==id||item.hash?.toLowerCase()!==hash)throw new TorBoxError('TORBOX_ITEM_MISMATCH','TorBox returned a different account item');
     return item;
   }
+  playbackKey(hash,chosenFile,clientIp) {
+    return JSON.stringify([String(hash).toLowerCase(),chosenFile.id,chosenFile.name||'',chosenFile.short_name||'',chosenFile.size,videoHash(chosenFile)||'',viewerIp(clientIp)||'']);
+  }
+  cachedPlayback(hash,chosenFile,{clientIp}={}) {
+    return this.playLinks.get(this.playbackKey(hash,chosenFile,clientIp))||null;
+  }
   async playback(hash,chosenFile,{clientIp}={}) {
     hash=String(hash).toLowerCase();
     if(!HASH.test(hash))throw new TorBoxError('BAD_HASH','Invalid torrent hash',400);
     const ip=viewerIp(clientIp);
-    const key=JSON.stringify([hash,chosenFile.id,chosenFile.name||'',chosenFile.short_name||'',chosenFile.size,videoHash(chosenFile)||'',ip||'']);
+    const key=this.playbackKey(hash,chosenFile,ip);
     const cached=this.playLinks.get(key);if(cached)return cached;
     const failure=this.playFailures.get(key);if(failure)throw new TorBoxError(failure.code,failure.message,failure.status);
     const pending=this.playPending.get(key);if(pending)return pending;
