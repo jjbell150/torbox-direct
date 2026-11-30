@@ -92,7 +92,8 @@ test('hosted addon: blank page, per-account encrypted links, isolated libraries,
     const limitedStreams=(await (await fetch(limitedLink.replace('/manifest.json','')+'/stream/movie/tt123.json')).json()).streams;
     assert.equal(limitedStreams.length,1);
     assert.equal(limitedStreams[0].behaviorHints.videoSize,fileA.size);
-    assert.match(limitedStreams[0].description,/Mbps avg/);
+    assert.doesNotMatch(limitedStreams[0].description,/Mbps/);
+    assert.match(limitedStreams[0].description,/WEB-DL/);
 
     const tokenA=streamsA[0].url.split('/play/')[1];
     const beforeProbe=calls.length;
