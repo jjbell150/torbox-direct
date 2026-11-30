@@ -21,6 +21,7 @@ export function requestViewerIp(req) {
   return viewerIp(process.env.VERCEL==='1' ? String(req.headers['x-vercel-forwarded-for']||req.headers['x-real-ip']||'').trim() : req.socket?.remoteAddress);
 }
 const ready=item=>item?.download_finished!==false&&item?.download_present!==false;
+export const isPlayableOwned=item=>Boolean(item&&ready(item)&&Array.isArray(item.files)&&item.files.length);
 const normalizeName=value=>String(value||'').normalize('NFC').replace(/\\/g,'/').toLowerCase();
 function matchingFile(item,chosen) {
   const files=(item.files||[]).filter(f=>Number.isInteger(f.id)&&Number(f.size)===Number(chosen.size));
@@ -127,6 +128,7 @@ export class TorBox {
       else{if(authCodes.has(result.reason.code)||result.reason.status===401)throw result.reason;failure=result.reason;}
     }
     if(failure&&!succeeded)throw failure;
+    found.complete=!failure;
     return found;
   }
 
@@ -200,10 +202,11 @@ export class TorBox {
   }
 
   async _ensureOwned(hash,fresh=false) {
-    // Recheck at playback time. A stale positive search result must never start a download.
-    if (!(await this.checkCached([hash],{fresh:true})).has(hash)) throw new TorBoxError('NO_LONGER_CACHED', 'This release is no longer cached on TorBox', 409);
+    // Owned, finished files do not depend on global cache membership.
     const existing = (await this.listOwned({fresh})).find(t => t.hash?.toLowerCase() === hash);
     if (existing) return existing;
+    // Only new attachments must pass a fresh global cache check.
+    if (!(await this.checkCached([hash],{fresh:true})).has(hash)) throw new TorBoxError('NO_LONGER_CACHED', 'This release is no longer cached on TorBox', 409);
     const form = new FormData();
     form.set('magnet', `magnet:?xt=urn:btih:${hash}`);
     form.set('add_only_if_cached', 'true');
