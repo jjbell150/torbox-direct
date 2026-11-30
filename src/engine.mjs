@@ -150,9 +150,9 @@ export class DirectEngine {
     }).finally(()=>this.libraryPending=null);
     return this.libraryPending;
   }
-  async playback(token) {
+  async playback(token,options={}) {
     const p=this.verify(token);
-    const target=await this.torbox.playback(p.h,{id:p.f,short_name:p.n,size:p.s});
+    const target=await this.torbox.playback(p.h,{id:p.f,short_name:p.n,size:p.s},options);
     // Only a successful playback URL resolution updates continuity. It is not
     // proof of playback completion, and HEAD probes never call this method.
     const c=p.continuity;
