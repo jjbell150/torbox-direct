@@ -149,7 +149,7 @@ export class DirectEngine {
       const hash=videoHash(s._file);
       // OpenSubtitles hashes are not cryptographic. Combine with size and
       // technical profile before collapsing copies; otherwise keep both.
-      const key=hash?JSON.stringify(['video',hash,s.size,{...continuityProfile(s),hash:undefined}]):`${s._release.hash}:${s._file.id}`;
+      const key=hash?JSON.stringify(['video',hash,s.size,s.filename.normalize('NFC').toLowerCase(),[...(s.parsedFile.editions||[])].sort(),{...continuityProfile(s),hash:undefined}]):`${s._release.hash}:${s._file.id}`;
       if(seen.has(key)){
         const primary=seen.get(key);
         // Retain only byte-size and video-hash matched copies for pre-redirect recovery.
@@ -205,6 +205,15 @@ export class DirectEngine {
     }).finally(()=>this.libraryPending=null);
     return this.libraryPending;
   }
+  probePlayback(token,options={}) {
+    const p=this.verify(token);
+    const entries=[p,...(Array.isArray(p.alternatives)?p.alternatives.slice(0,2):[])];
+    for(const entry of entries){
+      const target=this.torbox.cachedPlayback?.(entry.h,{id:entry.f,short_name:entry.n,name:entry.p,size:entry.s,opensubtitles_hash:entry.v},options);
+      if(target)return target;
+    }
+    return null;
+  }
   async playback(token,options={}) {
     const p=this.verify(token);
     const resolve=entry=>this.torbox.playback(entry.h,{id:entry.f,short_name:entry.n,name:entry.p,size:entry.s,opensubtitles_hash:entry.v},options);
@@ -213,7 +222,7 @@ export class DirectEngine {
     catch(error){
       // Never switch to a different edition or encoding, or retry account-wide
       // failures. Only use signed copies of the same identified video.
-      const recoverable=e=>['NO_LONGER_CACHED','FILE_NOT_FOUND','ITEM_NOT_FOUND','LINK_OFFLINE','NOT_READY','TORBOX_ITEM_MISMATCH'].includes(e?.code);
+      const recoverable=e=>['NO_LONGER_CACHED','DOWNLOAD_NOT_CACHED','FILE_NOT_FOUND','ITEM_NOT_FOUND','LINK_OFFLINE','NOT_READY','TORBOX_ITEM_MISMATCH'].includes(e?.code);
       if(!recoverable(error)||!p.v||!Array.isArray(p.alternatives))throw error;
       for(const entry of p.alternatives.slice(0,2)){
         if(entry.v!==p.v||entry.s!==p.s||entry.h===p.h)continue;
