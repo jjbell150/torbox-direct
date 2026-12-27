@@ -81,7 +81,7 @@ test('next episode uses prior successful selection even on prefetched cache; bin
    fail=false;await engine.playback(token);
    const updated=await search(engine,2);
    assert.equal(updated.streams[0].behaviorHints.bingeGroup,alternate.behaviorHints.bingeGroup);
-   assert.equal(updated.streams.filter(s=>s.name.includes('Recommended')).length,1);
+   assert.equal(updated.streams.filter(s=>s.name.startsWith('★ ')).length,1);
    assert.equal(checks,before,'prefetched results are re-ranked without upstream checks');
    assert.equal(updated.metrics.cache,'response');
    assert.ok(!('choices' in updated)&&!('series' in updated));

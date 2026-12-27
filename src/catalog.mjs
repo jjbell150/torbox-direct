@@ -64,7 +64,7 @@ export class Catalog {
         const url=new URL('https://query.wikidata.org/sparql');
         const property=request.type==='series'?'P4983':'P4947';
         url.searchParams.set('format','json');url.searchParams.set('query',`SELECT DISTINCT ?imdb WHERE { ?item wdt:${property} "${imdb.slice(5)}"; wdt:P345 ?imdb. } LIMIT 2`);
-        const r=await this.fetch(url,{headers:{Accept:'application/sparql-results+json','User-Agent':'TorBoxDirect/0.4 (+https://nuvio-torbox-direct.vercel.app)'},signal:AbortSignal.timeout(8000),redirect:'error'});
+        const r=await this.fetch(url,{headers:{Accept:'application/sparql-results+json','User-Agent':'TorBoxDirect/0.6 (+https://github.com/jjbell150/torbox-direct)'},signal:AbortSignal.timeout(8000),redirect:'error'});
         const d=await r.json();const ids=[...new Set((d.results?.bindings||[]).map(x=>x.imdb?.value).filter(x=>/^tt\d+$/.test(x||'')))];
         imdb=r.ok&&ids.length===1?ids[0]:null;
       }

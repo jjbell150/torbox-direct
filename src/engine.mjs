@@ -2,7 +2,7 @@ import {createHmac,timingSafeEqual} from 'node:crypto';
 import {parseRequest,Catalog} from './catalog.mjs';
 import {MetadataSeed} from './seed.mjs';
 import {selectFile,TorBoxError,isPlayableOwned,videoHash} from './torbox.mjs';
-import {parsedStream,filterAndSort,compactCard,recommendStream,continuityProfile,continuityFamily,parseRelease} from './format.mjs';
+import {parsedStream,filterAndSort,compactCard,cardName,recommendStream,continuityProfile,continuityFamily,parseRelease} from './format.mjs';
 import {HashDiscovery,normalizeTitle} from './discovery.mjs';
 import {BoundedCache,memoizeParser} from './cache.mjs';
 import {parseTorrentTitle} from '@viren070/parse-torrent-title';
@@ -17,12 +17,10 @@ function bindResult(result,publicBase,userData,history){
     (series.episode===1&&series.previousSeasonLast?history.get(series.id+':'+(series.season-1)+':'+series.previousSeasonLast):null));
   const recommended=recommendStream(choices,userData,previous);
   const at=choices.indexOf(recommended);
-  const order=at<0?[]:[at,...choices.map((_,i)=>i).filter(i=>i!==at)];
-  return {metrics,streams:order.map(i=>{
-    const stream=streams[i],parts=stream.name.split(' · ');
-    if(i===at)parts.splice(1,0,'Recommended');
-    return {...stream,name:parts.join(' · '),url:publicBase+'/play/'+stream.url.split('/play/')[1]};
-  })};
+  // The cached URLs are relative. Bind the current install only on the way out.
+  const bound=streams.map((stream,i)=>({...stream,name:cardName(stream.name,i===at),url:publicBase+stream.url}));
+  if(at>0)bound.unshift(bound.splice(at,1)[0]);
+  return {metrics,streams:bound};
 }
 
 // Cached availability changes slowly, and playback rechecks TorBox before every redirect.
@@ -137,7 +135,7 @@ export class DirectEngine {
     const absoluteEpisode=request.anime&&(request.season===1||previousSeasons.length===request.season-1)?previousSeasons.reduce((sum,[,count])=>sum+count,request.episode):undefined;
     for(const release of rows) {
       const item=cached.get(release.hash);if(!item)continue;
-      const file=selectFile(item.files,{...request,title:meta.title,aliases:meta.aliases,year:meta.year,folderName:release.title,absoluteEpisode,airDate:meta.episodeAirDates?.[request.season+':'+request.episode],parse:this.parseTitle});if(!file)continue;
+      const file=selectFile(item.files,{...request,title:meta.title,aliases:meta.aliases,year:meta.year,folderName:release.title,absoluteEpisode,airDate:meta.episodeAirDates?.[request.season+':'+request.episode],parse:this.parseTitle,warmNext:true});if(!file)continue;
       const stream=parsedStream(release,item,file,request,this.parseTitle);
       stream.library=owned.has(release.hash);
       matched.push(stream);
@@ -164,7 +162,7 @@ export class DirectEngine {
       parsedFile:{resolution:p.resolution,quality:p.quality,encode:p.encode,releaseGroup:p.releaseGroup,visualTags:p.visualTags,audioTags:p.audioTags,audioChannels:p.audioChannels,languages:p.languages}};});
     this.onSearch?.({request,metadata:meta,rows,cached,matched,ranked:unique});
     const streams=unique.map((s,i)=>{
-      const rendered=compactCard(s);
+      const rendered=compactCard(s,false,this.userData.cardStyle);
       const profile=continuityProfile(choices[i]);
       // A stable group for Stremio's next-episode selection; unknown groups
       // only match within the same pack and identical technical profile.

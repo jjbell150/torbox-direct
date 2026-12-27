@@ -98,3 +98,28 @@ test('public index limits association count and protects verified titles',()=>{
   assert.equal(index.stats().releases,1);
  }finally{index.close();}
 });
+
+test('overlapping cache checks isolate partial errors, retry failed hashes and clean up',async()=>{
+  const ids=Array.from({length:4097},(_,i)=>hash(100000+i));
+  const first=ids[0],last=ids.at(-1),requests=[];
+  let fail=true;
+  const tb=new TorBox({apiKey:'fixture',fetchImpl:async(url,options)=>{
+    const requested=JSON.parse(options.body).hashes;
+    requests.push(requested);
+    if(fail&&requested.includes(last))return Response.json({success:false,error:'TEMPORARY'},{status:503});
+    return Response.json({success:true,data:{[requested[0]]:{files:[file]}}});
+  }});
+  const [all,good,bad]=await Promise.allSettled([tb.checkCached(ids),tb.checkCached([first]),tb.checkCached([last])]);
+  assert.equal(all.value.complete,false);
+  assert.deepEqual([...all.value.keys()],[first]);
+  assert.equal(good.value.complete,true);
+  assert.deepEqual([...good.value.keys()],[first]);
+  assert.equal(bad.reason.code,'TEMPORARY');
+  assert.equal(requests.length,2);
+  fail=false;
+  const retried=await tb.checkCached([first,last]);
+  assert.deepEqual(requests.at(-1),[last]);
+  assert.equal(retried.complete,true);
+  assert.equal(retried.size,2);
+  assert.equal(tb.availabilityPending.size,0);
+});

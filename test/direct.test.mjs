@@ -94,10 +94,11 @@ test('AI upscaled and 3D releases obey the visual-tag exclusions',()=>{
 
 test('compact cards use plain resolution, friendly audio and size, technical details last',()=>{
  const s={size:64800000000,audioRank:0,overBudget:false,parsedFile:{resolution:'2160p',quality:'BluRay REMUX',visualTags:['IMAX','DV','HDR10','10bit'],audioTags:['TrueHD','Atmos'],audioChannels:['7.1'],languages:['English','Japanese','Original'],encode:'HEVC',releaseGroup:'FraMeSToR'}};
- assert.deepEqual(compactCard(s),{name:'4K · IMAX · Dolby Vision · HDR10',description:'English +1 · Atmos · 64.8 GB\nBluRay REMUX · HEVC · TrueHD 7.1 · 10-bit · FraMeSToR'});
+ assert.deepEqual(compactCard(s),{name:'4K',description:'English +1 · 64.8 GB\nREMUX · IMAX · DV · HDR10 · Atmos\nHEVC · TrueHD 7.1'});
+ assert.deepEqual(compactCard(s,true,'detailed'),{name:'★ 4K',description:'English +1 · 64.8 GB\nREMUX · IMAX · DV · HDR10 · Atmos\nHEVC · TrueHD 7.1 · 10-bit · FraMeSToR'});
  const fallback=compactCard({size:142290000,audioRank:2,overBudget:true,parsedFile:{resolution:'1080p',languages:['Unknown'],quality:'Unknown',encode:'Unknown'}});
- assert.deepEqual(fallback,{name:'1080p',description:'Audio language unconfirmed · 142 MB · May buffer'});
- assert.deepEqual(compactCard({size:850000000,parsedFile:{resolution:'720p',audioTags:['AAC'],audioChannels:['2.0'],languages:['English'],quality:'WEBRip',encode:'AVC'}}),{name:'720p',description:'English · Stereo · 850 MB\nWEBRip · AVC · AAC 2.0'});
+ assert.deepEqual(fallback,{name:'1080p',description:'May buffer · Audio unknown · 142 MB'});
+ assert.deepEqual(compactCard({size:850000000,parsedFile:{resolution:'720p',audioTags:['AAC'],audioChannels:['2.0'],languages:['English'],quality:'WEBRip',encode:'AVC'}}),{name:'720p',description:'English · 850 MB\nWEBRip · Stereo'});
 });
 
 test('compact language labels do not expand with multilingual packs',()=>{
@@ -116,7 +117,7 @@ test('recommendation balances bandwidth, language, resolution and source without
  const selected=recommendStream(candidates,prefs);
  assert.equal(selected,good);
  assert.deepEqual(candidates,[huge,unknown,good,low]);
- assert.equal(candidates.filter(s=>compactCard(s,s===selected).name.includes('Recommended')).length,1);
+ assert.equal(candidates.filter(s=>compactCard(s,s===selected).name.startsWith('★ ')).length,1);
  const tiny=make('1080p',.4,false,0,'Unknown','AVC'),proper=make('1080p',5),bloated=make('1080p',45);
  assert.equal(recommendStream([tiny,bloated,proper],prefs),proper);
  const feasible4k=make('2160p',18);
@@ -282,4 +283,32 @@ test('movie collections prefer the requested release year and catalog aliases',(
  assert.equal(selectFile(files,{title:'Example',year:2026}).id,1);
  assert.equal(selectFile(files,{title:'Example',year:2010}),null);
  assert.equal(selectFile(files,{title:'Alternate Title',aliases:['Example'],year:2026}).id,1);
+});
+
+test('TV cards keep the recommendation and resolution separate from the description',()=>{
+ const web={size:8530000000,parsedFile:{resolution:'2160p',quality:'WEB-DL',visualTags:['DV','HDR10'],languages:['English','French']}};
+ assert.deepEqual(compactCard(web,true),{name:'★ 4K',description:'English +1 · 8.53 GB\nWEB-DL · DV · HDR10'});
+ const remux={size:28300000000,parsedFile:{resolution:'2160p',quality:'BluRay REMUX',visualTags:['DV'],audioTags:['TrueHD','Atmos'],audioChannels:['7.1'],encode:'HEVC',releaseGroup:'FraMeSToR'}};
+ assert.deepEqual(compactCard(remux),{name:'4K',description:'Audio unknown · 28.3 GB\nREMUX · DV · Atmos\nHEVC · TrueHD 7.1'});
+});
+
+test('prefer standalone episodes to 1x01 ranges without parsing unrelated episodes',()=>{
+ const solo={id:1,name:'Example.1x01.1080p.mkv',size:100};
+ for(const tag of ['1x01-02','1x01-1x02']){
+   const combined={id:2,name:'Example.'+tag+'.1080p.mkv',size:200};
+   assert.equal(selectFile([combined,solo],{season:1,episode:1}),solo);
+   assert.equal(selectFile([combined],{season:1,episode:2}),null);
+   assert.equal(selectFile([combined],{season:1,episode:1}),combined);
+ }
+ const files=Array.from({length:30},(_,i)=>({id:i,name:'Example.S01E'+String(i+1).padStart(2,'0')+'.mkv',size:100}));
+ const parsed=[];
+ assert.equal(selectFile(files,{season:1,episode:12,parse:name=>{parsed.push(name);return {};}}),files[11]);
+ assert.deepEqual(parsed,[files[11].name]);
+ parsed.length=0;
+ assert.equal(selectFile(files,{season:1,episode:12,warmNext:true,parse:name=>{parsed.push(name);return {};}}),files[11]);
+ assert.deepEqual(parsed,[files[11].name,files[12].name]);
+ for(const tag of ['1x01','S01E01']){
+   const hd={id:3,name:'Example.'+tag+'-720p.mkv',size:250};
+   assert.equal(selectFile([solo,hd],{season:1,episode:1}),hd);
+ }
 });

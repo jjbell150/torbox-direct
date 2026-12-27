@@ -14,13 +14,15 @@ export function validateConfiguration(input) {
     if(typeof value!=='string'||!/^[\x21-\x7e]{16,256}$/.test(value.trim()))throw new ConfigurationError('INVALID_API_KEY','Check the API key and try again.');
     return value.trim();
   };
+  const cardStyle=input.cardStyle??'simple';
+  if(!['simple','detailed'].includes(cardStyle))throw new ConfigurationError('INVALID_PREFERENCES','Choose Simple or Detailed cards.');
   const languageMode=input.languageMode??'balanced';
   const bandwidthMbps=input.bandwidthMbps??100;
   const hardBandwidthCap=input.hardBandwidthCap??false;
   const deviceProfile=input.deviceProfile??'auto';
   if(!['auto','modern','hdr10','sdr','legacy','web'].includes(deviceProfile)||!['balanced','strict','original'].includes(languageMode)||typeof bandwidthMbps!=='number'||!Number.isInteger(bandwidthMbps)||bandwidthMbps<0||bandwidthMbps>10000||typeof hardBandwidthCap!=='boolean')
     throw new ConfigurationError('INVALID_PREFERENCES','Choose a valid audio mode and connection speed.');
-  return {apiKey:credential(input.apiKey,true),tmdbKey:credential(input.tmdbKey,false),languageMode,bandwidthMbps,hardBandwidthCap,...(deviceProfile==='auto'?{}:{deviceProfile})};
+  return {apiKey:credential(input.apiKey,true),tmdbKey:credential(input.tmdbKey,false),languageMode,bandwidthMbps,hardBandwidthCap,...(cardStyle==='simple'?{}:{cardStyle}),...(deviceProfile==='auto'?{}:{deviceProfile})};
 }
 
 export function configurationCipher(secret) {

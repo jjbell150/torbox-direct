@@ -26,7 +26,7 @@ const PAGE_CSP="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'
 
 export function manifest(config,baseUrl) {
   return {
-    id:'app.vercel.torbox-direct',version:'0.5.0',name:'TorBox Direct',
+    id:'app.vercel.torbox-direct',version:'0.6.0',name:'TorBox Direct',
     description:'Direct TorBox cache checks and playback, with your 4K, Dolby Vision and IMAX stream style. Discovery uses an ID-to-hash release index.',
     logo:baseUrl+'/logo.png',
     resources:[{name:'stream',types:['movie','series','anime'],idPrefixes:['tt','tmdb:','mal:','kitsu:','anilist:','anidb:']}],
@@ -108,7 +108,7 @@ export function createHostedHandler({secret=process.env.TORBOX_DIRECT_SECRET,pub
     return limited;
   };
   const engineFor=config=>{
-    const id=cipher.accountId(config),engineId=id+':'+config.languageMode+':'+config.bandwidthMbps+':'+config.hardBandwidthCap+':'+(config.deviceProfile||'auto');
+    const id=cipher.accountId(config),engineId=id+':'+config.languageMode+':'+config.bandwidthMbps+':'+config.hardBandwidthCap+':'+(config.deviceProfile||'auto')+':'+(config.cardStyle||'simple');
     let engine=engines.get(engineId);
     if(engine){engines.delete(engineId);engines.set(engineId,engine);return engine;}
     const accountId=cipher.accountId({...config,tmdbKey:undefined});
@@ -121,7 +121,7 @@ export function createHostedHandler({secret=process.env.TORBOX_DIRECT_SECRET,pub
     engine=new DirectEngine({
       index,libraryIndex:new ReleaseIndex(),
       torbox:sharedTorbox||new TorBox({apiKey:config.apiKey,fetchImpl}),responseCacheWeight:8*1024*1024,
-      userData:{...preferences,languageMode:config.languageMode,bandwidthMbps:config.bandwidthMbps,hardBandwidthCap:config.hardBandwidthCap,deviceProfile:config.deviceProfile||'auto'},signingKey:cipher.signingKey(id),tmdbKey:config.tmdbKey,fetchImpl,sources,
+      userData:{...preferences,cardStyle:config.cardStyle||'simple',languageMode:config.languageMode,bandwidthMbps:config.bandwidthMbps,hardBandwidthCap:config.hardBandwidthCap,deviceProfile:config.deviceProfile||'auto'},signingKey:cipher.signingKey(id),tmdbKey:config.tmdbKey,fetchImpl,sources,
     });
     engine.torboxAccountId=accountId;
     engines.set(engineId,engine);

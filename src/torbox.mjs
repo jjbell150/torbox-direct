@@ -117,7 +117,7 @@ export class TorBox {
     try {
       response = await this.fetch(url, {
         method,
-        headers: { Authorization: `Bearer ${this.apiKey}`, 'User-Agent': 'TorBoxDirect/0.4', ...(body && !(body instanceof FormData) ? { 'Content-Type': 'application/json' } : {}) },
+        headers: { Authorization: `Bearer ${this.apiKey}`, 'User-Agent': 'TorBoxDirect/0.6', ...(body && !(body instanceof FormData) ? { 'Content-Type': 'application/json' } : {}) },
         body: body ? (body instanceof FormData ? body : JSON.stringify(body)) : undefined,
         signal: AbortSignal.timeout(timeoutMs),
         redirect: 'error',
@@ -145,38 +145,56 @@ export class TorBox {
   async checkCached(hashes,{fresh=false}={}) {
     hashes = [...new Set(hashes.map(h => String(h).toLowerCase()))];
     if (hashes.some(h => !HASH.test(h))) throw new TorBoxError('BAD_HASH', 'Invalid torrent hash', 400);
-    const found=new Map(),missing=[],waiting=[];
+    // Overlapping searches wait once per request batch, not once per hash.
+    // Only read the subset requested by this caller, including partial failures.
+    const found=new Map(),missing=[],waiting=new Map();
+    let succeeded=0,failure;
     for(const hash of hashes){
       const hit=fresh?undefined:this.availability.get(hash)??this.negativeAvailability.get(hash);
-      if(hit!==undefined){if(hit)found.set(hash,hit);continue;}
+      if(hit!==undefined){if(hit)found.set(hash,hit);succeeded++;continue;}
       const pending=fresh?undefined:this.availabilityPending.get(hash);
-      if(pending)waiting.push({hash,pending});else missing.push(hash);
+      if(!pending){missing.push(hash);continue;}
+      if(!waiting.has(pending))waiting.set(pending,[]);
+      waiting.get(pending).push(hash);
     }
     if(missing.length){
-      const batch=this._requestCached(missing).then(({found,checked,failures})=>{
-        for(const hash of checked){
-          const item=found.get(hash)||null;
-          const weight=item?512+(item.files||[]).reduce((sum,file)=>sum+256+2*((file.name||'').length+(file.short_name||'').length),0):64;
-          if(item){this.availability.set(hash,item,{ttl:45000,weight});this.negativeAvailability.delete(hash);}
-          else{this.availability.delete(hash);this.negativeAvailability.set(hash,null,{ttl:8000,weight});}
+      const batch=this._requestCached(missing).then(result=>{
+        for(const hash of result.checked){
+          const item=result.found.get(hash);
+          if(item){
+            this.availability.set(hash,item,{ttl:45000,weight:fileListWeight(item)});
+            this.negativeAvailability.delete(hash);
+          }else{
+            this.availability.delete(hash);
+            this.negativeAvailability.set(hash,null,{ttl:8000,weight:64});
+          }
         }
-        return {found,checked,failures};
+        return result;
+      }).finally(()=>{
+        if(!fresh)for(const hash of missing)this.availabilityPending.delete(hash);
       });
-      for(const hash of missing){
-        const pending=batch.then(({found,checked,failures})=>{if(!checked.has(hash))throw failures.get(hash)||new TorBoxError('CACHE_CHECK_INCOMPLETE','TorBox did not check this release',503);return found.get(hash);});
-        if(!fresh){
-          this.availabilityPending.set(hash,pending);
-          const clear=()=>{if(this.availabilityPending.get(hash)===pending)this.availabilityPending.delete(hash);};
-          pending.then(clear,clear);
-        }
-        waiting.push({hash,pending});
-      }
+      if(!fresh)for(const hash of missing)this.availabilityPending.set(hash,batch);
+      waiting.set(batch,missing);
     }
-    const results=await Promise.allSettled(waiting.map(async({hash,pending})=>({hash,item:await pending})));
-    let failure,succeeded=hashes.length-waiting.length;
-    for(const result of results){
-      if(result.status==='fulfilled'){succeeded++;if(result.value.item)found.set(result.value.hash,result.value.item);}
-      else{if(authCodes.has(result.reason.code)||result.reason.status===401)throw result.reason;failure=result.reason;}
+    const results=await Promise.allSettled(waiting.keys());
+    let index=0;
+    for(const subset of waiting.values()){
+      const result=results[index++];
+      if(result.status==='rejected'){
+        if(authCodes.has(result.reason.code)||result.reason.status===401)throw result.reason;
+        failure=result.reason;
+        continue;
+      }
+      const batch=result.value;
+      for(const hash of subset){
+        if(!batch.checked.has(hash)){
+          failure=batch.failures.get(hash)||new TorBoxError('CACHE_CHECK_INCOMPLETE','TorBox did not check this release',503);
+          continue;
+        }
+        succeeded++;
+        const item=batch.found.get(hash);
+        if(item)found.set(hash,item);
+      }
     }
     if(failure&&!succeeded)throw failure;
     found.complete=!failure;
@@ -341,32 +359,42 @@ export class TorBox {
   }
 }
 
-export function selectFile(files, { season, episode, title, aliases=[], year, anime, absoluteEpisode, airDate, folderName,parse=parseTorrentTitle } = {}) {
+export function selectFile(files, { season, episode, title, aliases=[], year, anime, absoluteEpisode, airDate, folderName,parse=parseTorrentTitle,warmNext=false } = {}) {
   const videos = files.filter(f => Number.isInteger(f.id) && /\.(mkv|mp4|m4v|avi|webm|mov|m2ts|ts)$/i.test(f.name || f.short_name || '') && !/(?:^|[ /\\._-])(sample|trailer|featurette)(?:[ /\\._-]|$)/i.test(f.name || f.short_name || ''));
   if (season !== undefined && episode !== undefined) {
-    const folder=parse(folderName||'');
+    let folder,warmed=false;
     const score=f=>{
       const name=(f.short_name||f.name||'').split(/[\\/]/).pop();
-      const parsed=parse(name);
       // A release folder may describe a whole pack or a different episode.
       // Explicit information in the actual filename wins.
       const explicit=[...name.matchAll(/S(\d{1,2})E(\d{1,3})(?!\d)/gi)];
       if(explicit.length){
         const first=explicit[0];
-        if(Number(first[1])!==season||Number(first[2])!==episode)return 0;
+        if(Number(first[1])!==season)return 0;
+        if(Number(first[2])!==episode){
+          // Keep at most one adjacent episode warm in the engine's parser cache.
+          if(warmNext&&!warmed&&Number(first[2])===episode+1){parse(name);warmed=true;}
+          return 0;
+        }
         // A combined video starts at its first episode. Do not start E02
         // from the beginning of an E01-E02 video without chapter offsets.
-        const combined=explicit.length>1||parsed.episodes?.length>1||/S\d{1,2}E\d{1,3}(?:[._ -]*E\d{1,3}|[._ ]*-[._ ]*E?\d{1,3})(?!\d)/i.test(name);
+        const combined=explicit.length>1||parse(name).episodes?.length>1||/S\d{1,2}E\d{1,3}(?:[._ -]*E\d{1,3}|[._ ]*-[._ ]*E?\d{1,3})(?!\d|p\b)/i.test(name);
         return combined?60:100;
       }
       const alternate=name.match(/(?:^|[^\d])(\d{1,2})x(\d{2,3})(?!\d)/i);
-      if(alternate)return Number(alternate[1])===season&&Number(alternate[2])===episode?100:0;
+      if(alternate){
+        if(Number(alternate[1])!==season||Number(alternate[2])!==episode)return 0;
+        const suffix=name.slice(alternate.index+alternate[0].length);
+        return parse(name).episodes?.length>1||/^[._ ]*-[._ ]*(?:\d{1,2}x)?\d{2,3}(?!\d|p\b)/i.test(suffix)?60:100;
+      }
       const date=name.match(/(?:^|\D)((?:19|20)\d{2})[._ -](\d{2})[._ -](\d{2})(?!\d)/);
       if(date&&airDate)return date.slice(1).join('-')===airDate?95:0;
+      const parsed=parse(name);
       if(parsed.seasons?.length){
         if(!parsed.seasons.includes(season))return 0;
         return parsed.episodes?.[0]===episode?(parsed.episodes.length===1?90:60):0;
       }
+      folder??=parse(folderName||'');
       if(folder.seasons?.length&&!folder.seasons.includes(season))return 0;
       if(parsed.episodes?.length===1){
         if(folder.seasons?.length===1&&parsed.episodes[0]===episode)return 80;
@@ -376,7 +404,14 @@ export function selectFile(files, { season, episode, title, aliases=[], year, an
       if(videos.length===1&&folder.seasons?.length===1&&folder.seasons[0]===season&&folder.episodes?.length===1&&folder.episodes[0]===episode&&!parsed.episodes?.length)return 40;
       return 0;
     };
-    return videos.map(file=>({file,score:score(file)})).filter(x=>x.score>0).sort((a,b)=>b.score-a.score||b.file.size-a.file.size)[0]?.file||null;
+    let best=null,bestScore=0;
+    for(const file of videos){
+      const rank=score(file);
+      if(rank>bestScore||(rank&&rank===bestScore&&Number(file.size)>Number(best.size))){
+        best=file;bestScore=rank;
+      }
+    }
+    return best;
   }
   if(videos.length>1&&title){
     const titles=new Set([title,...aliases].filter(Boolean).map(normaliseTitle));

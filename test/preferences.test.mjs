@@ -82,3 +82,12 @@ test('device profile ranks suitable encodings without hiding alternatives',()=>{
  assert.equal(cipher.open(cipher.seal({apiKey:key})).deviceProfile,undefined);
  assert.throws(()=>validateConfiguration({apiKey:key,deviceProfile:'invented'}),{code:'INVALID_PREFERENCES'});
 });
+
+test('hour and minute runtimes use the actual duration for bandwidth warnings and caps',()=>{
+ for(const runtime of ['1h 30m','1 hour 30 minutes','1h30min','90 mins']){
+   assert.equal(estimatedMbps(54e9,{runtime},req),80);
+   const large=stream(file('English'),file('English'),54e9);
+   assert.equal(filterAndSort([large],{...prefs,hardBandwidthCap:true},{...meta,runtime},req).length,0);
+ }
+ assert.equal(estimatedMbps(54e9,{runtime:'1h 90m'},req),60);
+});

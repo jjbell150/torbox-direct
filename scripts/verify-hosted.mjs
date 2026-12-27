@@ -1,14 +1,19 @@
 // Live check of the hosted addon with a real TorBox key, without printing the key,
 // the generated install link or any playback URL.
-// usage: node scripts/verify-hosted.mjs <aiostreams-config-with-keys.json> [baseUrl]
+// usage: node scripts/verify-hosted.mjs <aiostreams-config-with-keys.json> <trusted-base-url>
 import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 
 const root=resolve(import.meta.dirname,'..');
+// Never send credentials to an implicit deployment (including an upstream fork).
+if(!process.argv[3])throw new Error('Specify the trusted HTTPS origin of your deployment.');
+const target=new URL(process.argv[3]);
+if(target.protocol!=='https:'||target.username||target.password||target.pathname!=='/'||target.search||target.hash)
+  throw new Error('Use a trusted HTTPS origin without a path or credentials.');
+const base=target.origin;
 const config=JSON.parse(readFileSync(process.argv[2],'utf8'));
 const apiKey=config.services.find(s=>s.id==='torbox').credentials.apiKey;
-const base=(process.argv[3]||'https://nuvio-torbox-direct.vercel.app').replace(/\/+$/,'');
-const timed=async(url,init)=>{const t=performance.now();const r=await fetch(url,init);return {r,ms:Math.round(performance.now()-t)};};
+const timed=async(url,init)=>{const t=performance.now();const r=await fetch(url,{redirect:'error',...init});return {r,ms:Math.round(performance.now()-t)};};
 const out=[];const note=(...a)=>{const line=a.join(' ');out.push(line);console.log(line);};
 
 for(const path of ['/configure','/manifest.json','/health','/source.zip']) {
@@ -25,6 +30,7 @@ const {r:cr,ms:cms}=await timed(base+'/api/configure',{method:'POST',headers:{'C
 const created=await cr.json();
 note(`POST /api/configure (real key) -> ${cr.status} ${cms}ms link issued: ${Boolean(created.manifestUrl)} plain key in link: ${String(created.manifestUrl).includes(apiKey)}`);
 if(!created.manifestUrl)process.exit(1);
+if(new URL(created.manifestUrl).origin!==base)throw new Error('Unexpected install link origin.');
 mkdirSync(resolve(root,'data'),{recursive:true});
 writeFileSync(resolve(root,'data/hosted-install-url.private.txt'),created.manifestUrl);
 const link=created.manifestUrl.replace(/\/manifest\.json$/,'');

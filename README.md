@@ -4,7 +4,7 @@
 
 [Configure the addon](https://torbox-direct-theta.vercel.app/configure) · [GitHub](https://github.com/jjbell150/torbox-direct) · [Upstream project](https://github.com/Uskhorm/torbox-direct) · [Contribute](CONTRIBUTING.md)
 
-A Stremio and Nuvio stream addon that lists **TorBox-cached** releases for whatever movie or episode you open. It talks to TorBox directly: no Torrentio, Comet, MediaFusion or AIOStreams instance sits in the middle. Results are rendered with the AIOStreams formatter, so cards look like an AIOStreams setup (4K · DV · IMAX, sizes, release groups).
+A Stremio and Nuvio stream addon that lists **TorBox-cached** releases for whatever movie or episode you open. It talks to TorBox directly: no Torrentio, Comet, MediaFusion or AIOStreams instance sits in the middle. Cards show the resolution and a single ★ for the recommended stream. Language, size and format appear in the description.
 
 ```text
 catalog ID (tt… / tmdb:…)
@@ -30,9 +30,11 @@ MAL, Kitsu, AniList and AniDB IDs are converted to IMDb/season/episode using a b
 2. Paste your own TorBox API key. A TMDB key is optional: the addon also maps TMDB IDs through cached metadata and Wikidata.
 3. Copy the private manifest URL into Nuvio or Stremio. The same URL works on TV, tablet and desktop.
 
+Version 0.6 uses **Simple** cards by default, including on existing links. **May buffer** appears first when applicable. Simple shows source, DV (Dolby Vision), HDR, sound and edition tags, with an extra line for TrueHD or DTS-HD MA. To see codecs, channels, bit depth and release group where available, open the installed addon's configuration, choose **Stream cards → Detailed**, save and install the updated link. Both modes use the same ranking rules.
+
 Version 0.5 adds audio-label precedence, conservative subtitle parsing, optional English-only or original audio modes, and bitrate-aware ranking. The configuration screen accepts a sustained CDN speed (default 100 Mbps), uses a 60% average-bitrate budget, and optionally hides larger files. Estimates use catalog runtime or 120-minute movie / 45-minute episode fallbacks; actual audio tracks and peak bitrate are not verified. Existing encrypted links receive the balanced defaults.
 
-Version 0.4 searches both IMDb-tagged and title-only metadata even when ID search already has results. It fetches complete Torznab ID results, checks candidates beyond the former 2,500-hash cutoff, and returns all matching distinct files rather than the first 60. AIOStreams' native parser and sorter drive the quality fields and ordering, with an additional language-label check to avoid mistaking title words or release-group names for audio languages. The existing card formatter is preserved.
+Version 0.4 searches both IMDb-tagged and title-only metadata even when ID search already has results. It fetches complete Torznab ID results, checks candidates beyond the former 2,500-hash cutoff, and returns all matching distinct files rather than the first 60. AIOStreams' native parser and sorter drive the quality fields and ordering, with an additional language-label check to avoid mistaking title words or release-group names for audio languages.
 
 Repeated and next-episode searches reuse bounded account caches and in-flight hash checks. Optional device profiles prefer compatible release labels without removing alternatives. Signed playback links retain matching duplicate copies for bounded pre-redirect recovery; they cannot recover interruptions after the client follows a CDN redirect.
 
@@ -74,7 +76,7 @@ vercel deploy --prod
 
 ### Preferences
 
-`deployment/preferences.json` is the default filtering, sorting and formatter profile applied to every install link. To use your own AIOStreams profile, export your AIOStreams config and run:
+`deployment/preferences.json` sets filtering and sorting defaults. Hosted cards use compactCard in src/format.mjs. Imported formatter templates do not change their layout. To use your own AIOStreams profile, export your AIOStreams config and run:
 
 ```bash
 npm run import:preferences -- path/to/aiostreams-config-export.json
@@ -86,7 +88,7 @@ Only preference keys are copied; credentials and service settings are ignored.
 
 - Coverage depends on the available metadata indexes and your library. The documented TorBox Voyager search hostname did not resolve during verification. The main cache API takes torrent hashes, not media IDs. See [request trace](docs/request-trace.md).
 - Supports IMDb (`tt…`), TMDB via cached/Wikidata mappings or an optional TMDB key, and unambiguously mapped MAL/Kitsu/AniList/AniDB IDs. Coverage can still differ from other addons and is not guaranteed for every release.
-- The hosted adapter uses AIOStreams' file parser, sorter and formatter with basic resolution, quality, visual-tag, language and keyword filtering. Full SEL, synchronized regex lists, SeaDex and bitrate enrichment are not implemented.
+- The hosted adapter uses AIOStreams' file parser and sorter with basic resolution, quality, visual-tag, language and keyword filtering. Full SEL, synchronized regex lists, SeaDex and bitrate enrichment are not implemented.
 - Hosted warm caches are instance-local and can reset on a cold start; a fast warm request is not a guarantee of cold-request latency.
 - Metadata services may impose their own result limits. The addon does not impose a fixed hash-candidate or stream-result cap. A finite reference comparison cannot establish complete-catalog parity.
 

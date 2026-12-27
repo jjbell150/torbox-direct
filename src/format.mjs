@@ -74,7 +74,9 @@ export function audioRank(languages,original,mode='balanced') {
 
 export function estimatedMbps(size,metadata,request) {
   const parseMinutes=raw=>{
-    const n=typeof raw==='number'?raw:Number(String(raw||'').match(/^\s*(\d+(?:\.\d+)?)(?:\s*(?:min|minutes|m))?\s*$/i)?.[1]);
+    const hours=typeof raw==='string'&&raw.match(/^\s*(\d+)\s*(?:hours?|hrs?|h)(?:\s*(\d{1,2})\s*(?:minutes?|mins?|m))?\s*$/i);
+    const n=hours&&Number(hours[2]||0)<60?Number(hours[1])*60+Number(hours[2]||0):
+      typeof raw==='number'?raw:Number(String(raw||'').match(/^\s*(\d+(?:\.\d+)?)\s*(?:mins?|minutes?|m)?\s*$/i)?.[1]);
     return Number.isFinite(n)&&n>=1&&n<=600?n:null;
   };
   const episodeRuntime=request.type==='series'?metadata.episodeRuntimes?.[request.season+':'+request.episode]:null;
@@ -127,7 +129,9 @@ export function filterAndSort(streams,userData,metadata,request) {
 export function formatter(userData,metadata) {return createFormatter({userData,addonName:userData.addonName,originalLanguage:metadata.originalLanguage,year:metadata.year,primaryTitle:metadata.title});}
 
 // The hosted cards use ordinary text, with friendly details above technical metadata.
-export function compactCard(stream, recommended=false) {
+export const cardName=(resolution,recommended)=>recommended?'★ '+resolution:resolution;
+
+export function compactCard(stream, recommended=false, style='simple') {
   const p=stream.parsedFile||{};
   const clean=v=>typeof v==='string'?v.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g,' ').trim():'';
   const known=v=>clean(v)&&!/^unknown$/i.test(clean(v));
@@ -137,18 +141,27 @@ export function compactCard(stream, recommended=false) {
   const resolution=known(p.resolution)?(p.resolution==='2160p'?'4K':clean(p.resolution)):'Video';
   const dv=visual.some(v=>['DV','HDR+DV','DV only'].includes(v));
   const hdr=visual.includes('HDR10+')?'HDR10+':visual.includes('HDR10')?'HDR10':visual.includes('HDR')||visual.includes('HDR+DV')?'HDR':visual.includes('HLG')?'HLG':null;
-  const name=join([resolution,recommended?'Recommended':null,visual.includes('IMAX')?'IMAX':null,dv?'Dolby Vision':null,hdr, ...list(p.editions)]);
+  const name=cardName(resolution,recommended);
   const languages=list(p.languages).filter(v=>!['Original','Dual Audio','Multi','Dubbed','Ambiguous'].includes(v));
   if(languages.includes('English'))languages.sort((a,b)=>Number(b==='English')-Number(a==='English'));
-  const language=languages.length?languages[0]+(languages.length>1?' +'+(languages.length-1):''):stream.audioRank===3?'Multi (unconfirmed)':stream.audioRank===1?'Original audio (labelled)':'Audio language unconfirmed';
+  const language=languages.length?languages[0]+(languages.length>1?' +'+(languages.length-1):''):stream.audioRank===3?'Multi (unknown)':stream.audioRank===1?'Original audio':'Audio unknown';
   const sound=audio.includes('Atmos')?'Atmos':audio.includes('DTS:X')?'DTS:X':channels.some(c=>['5.1','6.1','7.1'].includes(c))?'Surround':channels.includes('2.0')?'Stereo':null;
   const size=Number(stream.size);
   const sizeLabel=Number.isFinite(size)&&size>0?(size>=1e9?Number((size/1e9).toFixed(2))+' GB':size>=1e6?Math.round(size/1e6)+' MB':Math.round(size/1e3)+' KB'):null;
-  const details=join([language,sound,sizeLabel,stream.overBudget?'May buffer':null]);
+  const details=join([stream.overBudget?'May buffer':null,language,sizeLabel]);
+  const source=known(p.quality)?clean(p.quality):null;
+  const format=join([source==='BluRay REMUX'?'REMUX':source,visual.includes('IMAX')?'IMAX':null,
+    dv?'DV':null,hdr,sound,...list(p.editions)]);
+  const lines=[details,format];
+  // Keep lossless sound visible on TV even in Simple mode.
+  const detailed=style==='detailed';
+  if(!detailed&&!audio.some(tag=>/^(TrueHD|DTS-HD MA)$/i.test(tag)))
+    return {name,description:lines.filter(Boolean).join('\n')};
   const techAudio=audio.filter(v=>v!=='Atmos'&&v!=='DTS:X').map(v=>v==='DD+'?'EAC3':v==='DD'?'AC3':v);
   const audioDetail=[techAudio.join(' / '),channels.join(' / ')].filter(Boolean).join(' ');
-  const technical=join([known(p.quality)?clean(p.quality):null,known(p.encode)?clean(p.encode):null,audioDetail,visual.includes('10bit')?'10-bit':null,known(p.releaseGroup)?clean(p.releaseGroup):null]);
-  return {name,description:[details,technical].filter(Boolean).join('\n')};
+  lines.push(join([known(p.encode)?clean(p.encode):null,audioDetail,detailed&&visual.includes('10bit')?'10-bit':null,
+    detailed&&known(p.releaseGroup)?clean(p.releaseGroup):null]));
+  return {name,description:lines.filter(Boolean).join('\n')};
 }
 
 // Only stable release attributes; never identify a release family by resolution alone.
@@ -211,7 +224,7 @@ export function recommendStream(streams,userData={},previous=null) {
     const visual=(v.includes('IMAX')?1.2:0)+(v.some(t=>['DV','HDR+DV','HDR10+','HDR10','HDR','HLG'].includes(t))?1.3:0);
     const sound=(a.includes('Atmos')||a.includes('DTS:X')?.8:0)+(ch.some(c=>['5.1','6.1','7.1'].includes(c))?.4:0);
     const pressure=Number.isFinite(budget)&&rate(s)!==null?Math.min(1,rate(s)/budget):0;
-    const continuity=continuityMatch(continuityProfile(s),previous);
+    const continuity=previous?continuityMatch(continuityProfile(s),previous):0;
     return pixels+(quality[p.quality]||0)*1.3+visual+sound+adequacy*4-((1-adequacy)**2)*5
       +(efficiency>1?.4:0)-pressure*2+(continuity===2?3:continuity===1?2:0)+(s.library?.15:0);
   };

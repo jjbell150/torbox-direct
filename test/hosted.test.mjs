@@ -80,16 +80,23 @@ test('hosted addon: blank page, per-account encrypted links, isolated libraries,
     assert.equal(streamsA.length,2,'account A sees the public release and its own library item');
     assert.equal(streamsB.length,1,'account B never sees account A\'s library');
     assert.ok(streamsA.every(s=>s.url.startsWith(baseA+'/play/')));
-    assert.match(streamsA[0].name,/Recommended/);
+    assert.match(streamsA[0].name,/^★ 4K$/);
     assert.equal(streamsA[0].behaviorHints.videoSize,fileA.size,'recommended feasible stream must be first');
-    assert.equal(streamsA.filter(s=>s.name.includes('Recommended')).length,1);
-    assert.match(streamsB[0].name,/Recommended/);
+    assert.equal(streamsA.filter(s=>s.name.startsWith('★ ')).length,1);
+    assert.match(streamsB[0].name,/^★ 4K$/);
 
     const torboxAuth=new Set(calls.filter(c=>c.host==='api.torbox.app').map(c=>c.auth));
     assert.deepEqual([...torboxAuth].sort(),[`Bearer ${BAD_KEY}`,`Bearer ${KEY_A}`,`Bearer ${KEY_B}`].sort());
 
     // Different profiles for the same account must not reuse a cached result.
     const profileLink=async prefs=>(await (await fetch(base+'/api/configure',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({apiKey:KEY_A,...prefs})})).json()).manifestUrl;
+    const detailedLink=await profileLink({cardStyle:'detailed'});
+    const movie=async link=>(await (await fetch(link.replace('/manifest.json','/stream/movie/tt123.json'))).json()).streams;
+    const detailed=await movie(detailedLink);
+    assert.deepEqual(detailed.map(s=>s.behaviorHints),streamsA.map(s=>s.behaviorHints));
+    assert.match(detailed[0].description,/5\.1/);
+    assert.doesNotMatch(streamsA[0].description,/5\.1/);
+    assert.deepEqual(await movie(linkA),streamsA);
     const strictLink=await profileLink({languageMode:'strict'});
     const strictStreams=(await (await fetch(strictLink.replace('/manifest.json','')+'/stream/movie/tt123.json')).json()).streams;
     assert.deepEqual(strictStreams,[],'strict preference does not reuse balanced cached results');
@@ -148,7 +155,7 @@ test('Stremio configure retains both keys and preferences without revealing cred
   const server=createServer(createHostedHandler({secret,fetchImpl:upstream(calls)}));
   server.listen(0,'127.0.0.1');await once(server,'listening');
   const base=`http://127.0.0.1:${server.address().port}`,tmdbKey='fixture-tmdb-key-0123456789';
-  const original={apiKey:KEY_A,tmdbKey,languageMode:'strict',bandwidthMbps:321,hardBandwidthCap:true,deviceProfile:'hdr10'};
+  const original={apiKey:KEY_A,tmdbKey,languageMode:'strict',bandwidthMbps:321,hardBandwidthCap:true,deviceProfile:'hdr10',cardStyle:'detailed'};
   const token=cipher.seal(original),path='/'+token+'/configure';
   const post=(body,at=path,headers={})=>fetch(base+at,{method:'POST',headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)});
   const open=async response=>{
@@ -159,6 +166,7 @@ test('Stremio configure retains both keys and preferences without revealing cred
     const page=await fetch(base+path,{redirect:'manual'}),html=await page.text();
     assert.equal(page.status,200);assert.equal(page.headers.get('cache-control'),'no-store');
     assert.equal(page.headers.get('referrer-policy'),'no-referrer');
+    assert.match(html,/value="detailed" selected/);
     assert.match(html,/data-editing="true"/);assert.match(html,/value="strict" selected/);assert.match(html,/value="hdr10" selected/);
     assert.match(html,/type="number" value="321"/);assert.match(html,/name="hardBandwidthCap" checked/);
     assert.doesNotMatch(html,/name="apiKey"[^>]* required/);
@@ -168,6 +176,11 @@ test('Stremio configure retains both keys and preferences without revealing cred
     assert.doesNotMatch(html,/<input id="apiKey"[^>]*value=/);
     assert.doesNotMatch(html,/<input id="tmdbKey"[^>]*value=/);
     const noTmdb=await (await fetch(base+'/'+cipher.seal({apiKey:KEY_A})+'/configure')).text();
+    assert.match(noTmdb,/value="simple" selected/);
+    assert.equal((await post({cardStyle:'invalid'})).status,400);
+    const simple=await open(await post({cardStyle:'simple'}));
+    assert.equal(simple.cardStyle??'simple','simple');
+    assert.equal(simple.deviceProfile,'hdr10');
     assert.match(noTmdb,/<input id="tmdbKey"[^>]*placeholder="Optional TMDB API key"/);
     assert.deepEqual(await open(await post({apiKey:'',tmdbKey:'',bandwidthMbps:250})),{...original,bandwidthMbps:250});
     assert.deepEqual(await open(await post({apiKey:KEY_B,clearTmdbKey:true})),{...original,apiKey:KEY_B,tmdbKey:undefined});

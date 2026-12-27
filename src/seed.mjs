@@ -7,7 +7,7 @@ export class MetadataSeed {
   async candidates(request,metadata) {
     const key=`seed:v6:${request.key}`;
     const state=this.index.getMetadata(key);
-    if (state && Date.now()-state.cachedAt<(state.complete===false?5000:state.count?86400000:60000)) return {rows:this.index.search(request.key,metadata.title,-1),source:'local-index',complete:state.complete!==false};
+    if (state && Date.now()-state.cachedAt<(state.complete===false?5000:state.count?86400000:60000)) return {source:'local-index',complete:state.complete!==false};
     if (this.inflight.has(key)) return this.inflight.get(key);
     const task=this.load(request,metadata,key).finally(()=>this.inflight.delete(key));this.inflight.set(key,task);return task;
   }
@@ -38,6 +38,6 @@ export class MetadataSeed {
     const complete=pages.every(x=>x.status==='fulfilled');
     this.index.import(unique,'zilean-metadata-seed');
     this.index.setMetadata(key,{count:unique.length,complete});
-    return {rows:unique,source:'metadata-seed',complete};
+    return {source:'metadata-seed',complete};
   }
 }
